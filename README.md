@@ -1,8 +1,12 @@
-# SETTMetter
+<div align="center">
+
+# ⚡ SETTMetter
 
 Wireless device battery levels and system monitoring (CPU/RAM/GPU/VRAM/temperatures) on the Windows 11 taskbar.
 
 One native executable, no installer, no runtime, no service. The only network access is the update check against the GitHub releases page, plus the optional CPU-temperature driver fetched through `winget` when you ask for it.
+
+</div> 
 
 ## Features
 
