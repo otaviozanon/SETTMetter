@@ -189,9 +189,9 @@ fn excluded(vid: u16, pid: u16) -> bool {
         0x373B => matches!(
             pid,
             0x11CA | 0x11CB | 0x1203 | 0x1204 | 0x1178 | 0x1216 | 0x124C | 0x124F | 0x1155 | 0x1154 | 0x1012
-                | 0x107C | 0x111F | 0x1053 | 0x1151 | 0x1193 | 0x11FF
+                | 0x107C | 0x10F0 | 0x111F | 0x1053 | 0x1151 | 0x1193 | 0x11FF
         ),
-        0x3554 => matches!(pid, 0xFA09 | 0xFB40 | 0xF512 | 0xFC0A),
+        0x3554 => matches!(pid, 0xFA09 | 0xF512 | 0xFC0A),
         0x3710 => matches!(pid, 0x3402 | 0x3406 | 0x5402 | 0x5403 | 0x5404 | 0x5405 | 0x7401),
         0x3770 => matches!(pid, 0x0136 | 0x0194),
         0x35BB => !matches!(pid, 0xD3FA | 0xD3FB | 0xD3FC | 0xD3FD),
@@ -218,7 +218,22 @@ fn device_name(vid: u16, pid: u16, product: &str) -> String {
     if vid == 0x3554 && matches!(pid, 0xF55D | 0xF5D5 | 0xF55E) {
         return "Redragon wireless mouse".into();
     }
-    if (vid == 0x3554 && matches!(pid, 0xF58A | 0xF58C | 0xF58E | 0xF58F | 0xF505 | 0xF506))
+    if vid == 0x3554 && pid == 0xF527 {
+        return "Zaopin ZPW MAX (8K)".into();
+    }
+    if vid == 0x373B && pid == 0x11FE {
+        return "ATK A9 Ultra V2".into();
+    }
+    if vid == 0x3554 && matches!(pid, 0xFB08 | 0xFB40) {
+        return "VGN IO Aurora".into();
+    }
+    if vid == 0x3554 && pid == 0xFB0A {
+        return "Dark Project Novus".into();
+    }
+    if vid == 0x3554 && pid == 0xF58A {
+        return "VXE R1 Pro Max".into();
+    }
+    if vid == 0x3554 && matches!(pid, 0xF58C | 0xF58E | 0xF58F | 0xF505 | 0xF506)
         || (vid == 0x373B && matches!(pid, 0x1085 | 0x1272))
     {
         return "VXE Dragonfly R1".into();
@@ -331,5 +346,21 @@ mod tests {
         assert_eq!(device_name(0x3554, 0xF55D, "2.4G Wireless Receiver"), "Redragon wireless mouse");
         assert_eq!(device_name(0x33E4, 0x3808, ""), "G-Wolves HTM Plus");
         assert_eq!(device_name(0x3554, 0x1234, " Kysona M600 2.4G "), "Kysona M600");
+        assert_eq!(device_name(0x3554, 0xF527, "Z8D"), "Zaopin ZPW MAX (8K)");
+        assert_eq!(device_name(0x373B, 0x11FE, "ATK 8K NANO"), "ATK A9 Ultra V2");
+        assert_eq!(device_name(0x3554, 0xFB08, "2.4G Wireless Receiver"), "VGN IO Aurora");
+        assert_eq!(device_name(0x3554, 0xFB40, "2.4G Wireless Receiver"), "VGN IO Aurora");
+        assert_eq!(device_name(0x3554, 0xFB0A, "2.4G Wireless Receiver"), "Dark Project Novus");
+        assert_eq!(device_name(0x3554, 0xF58A, "2.4G Wireless Receiver"), "VXE R1 Pro Max");
+    }
+
+    #[test]
+    fn validated_ids_are_not_read_with_the_wrong_protocol() {
+        // ATK 1K DONGLE-PAW and the ATK Mercury have their own readers.
+        assert!(excluded(0x373B, 0x10F0));
+        assert!(excluded(0x373B, 0x107C));
+        // The AULA F75 receiver, but not the VGN Aurora Pro on the same vendor.
+        assert!(excluded(0x3554, 0xFA09));
+        assert!(!excluded(0x3554, 0xFB40));
     }
 }

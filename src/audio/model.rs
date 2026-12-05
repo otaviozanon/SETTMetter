@@ -251,6 +251,7 @@ impl AppState {
         mut live_devices: Vec<AudioDevice>,
         live_roles: RoleAssignments,
     ) {
+        self.migrate_device_order(&live_devices);
         for device in &mut live_devices {
             if let Some(existing) = self.device(&device.id) {
                 device.pinned = existing.pinned;
@@ -796,40 +797,79 @@ impl AppState {
     pub fn apply_device_order(&mut self) {
         let order = &self.device_order;
         self.devices.sort_by_key(|d| {
+            let key = device_order_key(d);
             order
                 .iter()
-                .position(|id| id == &d.id)
+                .position(|entry| entry == &key)
                 .unwrap_or(usize::MAX)
         });
     }
 
     /// Replaces one flow's order with `ids` (top to bottom), leaving the other flow untouched.
     pub fn set_device_order(&mut self, flow: DeviceFlow, ids: &[String]) {
-        let flow_ids: Vec<String> = self.devices_for(flow).map(|d| d.id.clone()).collect();
-        if flow_ids.is_empty() {
+        let flow_devices: Vec<(String, String)> = self
+            .devices_for(flow)
+            .map(|d| (d.id.clone(), device_order_key(d)))
+            .collect();
+        if flow_devices.is_empty() {
             return;
         }
         let mut wanted: Vec<String> = ids
             .iter()
-            .filter(|id| flow_ids.contains(id))
-            .cloned()
+            .filter_map(|id| {
+                flow_devices
+                    .iter()
+                    .find(|(device_id, _)| device_id == id)
+                    .map(|(_, key)| key.clone())
+            })
             .collect();
-        for id in &flow_ids {
-            if !wanted.contains(id) {
-                wanted.push(id.clone());
+        for (_, key) in &flow_devices {
+            if !wanted.contains(key) {
+                wanted.push(key.clone());
             }
         }
+        let flow_prefix = flow_order_prefix(flow);
         let insert_at = self
             .device_order
             .iter()
-            .position(|id| flow_ids.contains(id))
+            .position(|entry| entry.starts_with(&flow_prefix))
             .unwrap_or(self.device_order.len());
-        self.device_order.retain(|id| !flow_ids.contains(id));
-        for (offset, id) in wanted.into_iter().enumerate() {
+        self.device_order
+            .retain(|entry| !entry.starts_with(&flow_prefix));
+        for (offset, key) in wanted.into_iter().enumerate() {
             let at = (insert_at + offset).min(self.device_order.len());
-            self.device_order.insert(at, id);
+            self.device_order.insert(at, key);
         }
         self.apply_device_order();
+    }
+
+    /// Converts legacy endpoint-id entries into durable keys (see `device_order_key`) so a device
+    /// Windows re-enumerates under a new endpoint id keeps its slot.
+    fn migrate_device_order(&mut self, live_devices: &[AudioDevice]) {
+        if self.device_order.iter().all(|entry| entry.contains(ORDER_KEY_SEPARATOR)) {
+            return;
+        }
+        if self.devices.is_empty() && live_devices.is_empty() {
+            return;
+        }
+        let mut keys = Vec::with_capacity(self.device_order.len());
+        for entry in std::mem::take(&mut self.device_order) {
+            let key = if entry.contains(ORDER_KEY_SEPARATOR) {
+                Some(entry)
+            } else {
+                self.devices
+                    .iter()
+                    .chain(live_devices)
+                    .find(|d| d.id == entry)
+                    .map(device_order_key)
+            };
+            if let Some(key) = key
+                && !keys.contains(&key)
+            {
+                keys.push(key);
+            }
+        }
+        self.device_order = keys;
     }
 
     pub fn is_default(&self, device: &AudioDevice) -> bool {
@@ -964,6 +1004,21 @@ fn reenable_enhancements_from_undo(device: &mut AudioDevice) {
     }
 }
 
+/// Drag order identity: the device the user sees, not the endpoint id Windows can change when the
+/// same hardware is re-enumerated (another USB port, driver reinstall).
+const ORDER_KEY_SEPARATOR: char = '\u{1f}';
+
+fn device_order_key(device: &AudioDevice) -> String {
+    format!(
+        "{:?}{ORDER_KEY_SEPARATOR}{}{ORDER_KEY_SEPARATOR}{}",
+        device.flow, device.name, device.subtitle
+    )
+}
+
+fn flow_order_prefix(flow: DeviceFlow) -> String {
+    format!("{flow:?}{ORDER_KEY_SEPARATOR}")
+}
+
 fn is_mock_device_id(id: &str) -> bool {
     !id.starts_with('{') && (id.starts_with("out-") || id.starts_with("in-"))
 }
@@ -1059,7 +1114,34 @@ mod tests {
             &["ghost".to_string(), "out1".to_string()],
         );
         assert_eq!(ids(&state), ["out1"]);
-        assert_eq!(state.device_order, vec!["out1".to_string()]);
+        assert_eq!(
+            state.device_order,
+            vec![device_order_key(&device("out1", DeviceFlow::Output))]
+        );
+    }
+
+    #[test]
+    fn order_follows_the_device_when_windows_changes_its_endpoint_id() {
+        let dac = |id: &str| AudioDevice {
+            name: "Speakers".to_string(),
+            subtitle: "NICEHCK NK1 MAX".to_string(),
+            ..device(id, DeviceFlow::Output)
+        };
+        // Written by an older build: the order stores raw endpoint ids.
+        let mut state = AppState {
+            devices: vec![device("hd", DeviceFlow::Output), dac("dac-old")],
+            device_order: vec!["dac-old".to_string(), "hd".to_string()],
+            ..AppState::default()
+        };
+
+        // After a reboot the same DAC is enumerated under a new endpoint id, and the
+        // enumeration hands the devices back in its own order.
+        state.reconcile_live_devices(
+            vec![device("hd", DeviceFlow::Output), dac("dac-new")],
+            RoleAssignments::default(),
+        );
+
+        assert_eq!(ids(&state), ["dac-new", "hd"]);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! ATK / VXE NearLink mice and the ATK Zero, plus the Holtek-based "8K Nano Dongle".
+//! ATK / VXE NearLink mice and the ATK Zero, plus the Holtek-based "8K Nano Dongle", and the
+//! PixArt ATK 1K DONGLE-PAW.
 //!
 //! BITMOUSE (373B:1216 Nano dongle, 124C NK cable, 1154/124F/1155 ATK Zero), on vendor
 //! collection FF05:0001:
@@ -13,6 +14,11 @@
 //! report, no report ids): feature report 0 `[82][00 x7]` (GetConfigData) is answered as an input
 //! report `[82][rate][dpi stage][light mode][brightness][speed][color][reserved][battery][link]…`;
 //! battery bit 7 = charging, bits 0-6 = percent, link 0 = no mouse paired or awake.
+//!
+//! ATK 1K DONGLE-PAW (373B:10F0) also answers the 9-byte feature `00 82 00 …`, but on FF10:0001
+//! with a 65-byte interrupt report: `00 82 08 02 00 FF 03 00 00 <battery> 01 …` (or the status
+//! frame `00 81 05 01 00 01 01 …`). Byte 9: bit 7 = charging, bits 0-6 = percent. The signature is
+//! checked, so other input reports are ignored. Confirmed on hardware by Joule (AtkMouseProvider).
 //!
 //! Protocol and ids from Wireless-Device-Battery-Monitor (drivers/atk_bitmouse.cpp), which
 //! credits HeyOkay/HaloBattery, qwr79/mouse-battery, Fan4Metal/mouse_tray and the ATK HUB
@@ -29,6 +35,7 @@ const VID: u16 = 0x373B;
 const NANO_DONGLE: u16 = 0x1216;
 const NK_CABLE: u16 = 0x124C;
 const NANO_8K: u16 = 0x1178;
+const PAW_1K: u16 = 0x10F0;
 const ZERO_CABLE: u16 = 0x1154;
 const ZERO_RECEIVERS: [u16; 2] = [0x124F, 0x1155];
 /// The Zero's frames carry this fixed checksum byte instead of the sum.
@@ -52,6 +59,7 @@ impl AtkBitmouse {
         let mut out = Vec::new();
         self.zero(api, &mut out);
         self.nano8k(api, &mut out);
+        self.paw(api, &mut out);
         self.nk(api, &mut out);
 
         let ids: HashSet<String> = out.iter().map(|o| o.id.clone()).collect();
@@ -99,6 +107,21 @@ impl AtkBitmouse {
             let Some(config) = query_config(&dev) else { continue };
             let Some((level, charging)) = nano_config(&config) else { continue };
             self.push(out, "atk:1178", "ATK 8K Nano mouse", State::Battery { percent: level, charging });
+            return;
+        }
+    }
+
+    fn paw(&mut self, api: &HidApi, out: &mut Vec<Observation>) {
+        for info in api.device_list().filter(|d| {
+            d.vendor_id() == VID && d.product_id() == PAW_1K && d.usage_page() == 0xFF10 && d.usage() == 0x0001
+        }) {
+            let Some(dev) = api.open_path(info.path()).ok() else { continue };
+            let Some(desc) = probe::descriptor(&dev) else { continue };
+            if caps(probe::feature_len(&desc, 0), 0) < 9 || caps(probe::input_len(&desc, 0), 0) < 65 {
+                continue;
+            }
+            let Some((percent, charging)) = paw_read(&dev) else { continue };
+            self.push(out, "atk:10f0", "ATK 1K DONGLE-PAW", State::Battery { percent, charging });
             return;
         }
     }
@@ -250,6 +273,43 @@ fn nano_config(r: &[u8]) -> Option<(u8, bool)> {
     Some((level, r[8] & 0x80 != 0))
 }
 
+/// PixArt PAW: 9-byte feature request, 65-byte interrupt reply. Waits up to 3 s because the
+/// receiver answers only after the mouse wakes.
+fn paw_read(dev: &HidDevice) -> Option<(u8, bool)> {
+    flush(dev);
+    let mut request = [0u8; 9];
+    request[1] = 0x82;
+    dev.send_feature_report(&request).ok()?;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut buf = [0u8; 65];
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match dev.read_timeout(&mut buf, left.as_millis() as i32) {
+            Ok(0) => return None,
+            Ok(n) => {
+                if let Some(v) = paw_reply(&buf[..n]) {
+                    return Some(v);
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn paw_reply(r: &[u8]) -> Option<(u8, bool)> {
+    if r.len() < 65 || r[0] != 0 {
+        return None;
+    }
+    let status = r[1] == 0x81 && r[2] == 0x05 && r[3] == 0x01 && r[4] == 0 && r[5] == 1 && r[6] == 1;
+    let battery = r[1] == 0x82 && r[2] == 0x08 && r[3] == 0x02 && r[4] == 0 && r[5] == 0xFF && r[6] == 3;
+    if (!status && !battery) || r[7] != 0 || r[8] != 0 || r[10] != 1 {
+        return None;
+    }
+    let level = r[9] & 0x7F;
+    (level <= 100).then_some((level, r[9] & 0x80 != 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,5 +373,37 @@ mod tests {
         r[8] = 50;
         r[0] = 0x12; // a DPI/rate notification
         assert_eq!(nano_config(&r), None);
+    }
+
+    #[test]
+    fn paw_reply_reads_the_validated_frame() {
+        let mut r = [0u8; 65];
+        r[1] = 0x82;
+        r[2] = 0x08;
+        r[3] = 0x02;
+        r[5] = 0xFF;
+        r[6] = 3;
+        r[9] = 0x80 | 27;
+        r[10] = 1;
+        assert_eq!(paw_reply(&r), Some((27, true)));
+
+        r[9] = 50;
+        assert_eq!(paw_reply(&r), Some((50, false)));
+
+        r[1] = 0x81;
+        r[2] = 0x05;
+        r[3] = 0x01;
+        r[5] = 1;
+        r[6] = 1;
+        assert_eq!(paw_reply(&r), Some((50, false)));
+
+        r[10] = 0; // link down
+        assert_eq!(paw_reply(&r), None);
+        r[10] = 1;
+        r[9] = 0x7F; // 127 is not a level
+        assert_eq!(paw_reply(&r), None);
+        r[9] = 50;
+        r[0] = 1; // not the Windows report-id byte
+        assert_eq!(paw_reply(&r), None);
     }
 }
