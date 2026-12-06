@@ -157,12 +157,10 @@ pub fn run() {
         if settings::mute_shortcut().is_some() {
             crate::hotkey::install(controller as isize);
         }
-        // 64 KiB stacks instead of Rust's 2 MiB default:
-        // neither loop recurses or keeps large locals, so the extra reserved address space
-        // and committed guard pages were pure waste.
-        const STACK: usize = 64 * 1024;
-        let _ = std::thread::Builder::new().stack_size(STACK).spawn(move || worker(controller_addr, rx));
-        let _ = std::thread::Builder::new().stack_size(STACK).spawn(move || sysmonitor_worker(controller_addr));
+        // Default stack: the Windows/COM call chains (WinRT Bluetooth, PDH, hidapi) overflow a
+        // 64 KiB stack on some machines.
+        let _ = std::thread::spawn(move || worker(controller_addr, rx));
+        let _ = std::thread::spawn(move || sysmonitor_worker(controller_addr));
         // Passive update check after the device sources have settled.
         let _ = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(10));

@@ -48,9 +48,17 @@ impl Moondrop {
         let mut dongle_unlinked = false;
         let mut percent = None;
 
-        for info in api.device_list().filter(|d| {
-            d.vendor_id() == VID && d.product_id() == PID && d.usage_page() == PAGE_CONSUMER && d.usage() == USAGE_CONSUMER_CONTROL
-        }) {
+        let infos: Vec<_> = api
+            .device_list()
+            .filter(|d| {
+                d.vendor_id() == VID && d.product_id() == PID && d.usage_page() == PAGE_CONSUMER && d.usage() == USAGE_CONSUMER_CONTROL
+            })
+            .collect();
+        if infos.is_empty() {
+            return Vec::new();
+        }
+
+        for info in infos {
             let Ok(dev) = api.open_path(info.path()) else { continue };
             let Some(desc) = probe::descriptor(&dev) else { continue };
             let out_len = probe::output_len(&desc, REPORT).unwrap_or(0);
