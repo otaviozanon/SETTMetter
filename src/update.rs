@@ -2,12 +2,14 @@
 //!
 //! `curl.exe` (ships with Windows 11) does the HTTPS, so the app itself carries no network
 //! stack. The release asset is not signed: the only integrity here is GitHub over TLS, the
-//! asset size from the release API and the executable header.
+//! asset size from the release API and the executable header. The next release is fetched
+//! in the background and only swapped in when the user picks it from the menu.
 
 use crate::{diag, notify};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 const API: &str = "https://api.github.com/repos/otaviozanon/SETTMetter/releases/latest";
 const ASSET: &str = "SETTMetter.exe";
@@ -15,6 +17,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Guard against an HTML error page or a truncated download being swapped in.
 const MIN_EXE: u64 = 300 * 1024;
 const MAX_EXE: u64 = 30 * 1024 * 1024;
+const FIRST_CHECK: Duration = Duration::from_secs(10);
+const EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug, PartialEq)]
 struct Update {
@@ -24,30 +28,62 @@ struct Update {
 }
 
 static FOUND: Mutex<Option<Update>> = Mutex::new(None);
+static NOTIFIED: Mutex<Option<String>> = Mutex::new(None);
 
-/// Version of the update a check already found, for the menu label.
+/// Checks once shortly after startup and then once an hour while the app runs.
+pub fn start() {
+    let _ = std::thread::Builder::new()
+        .name("settmetter-update-check".into())
+        .spawn(|| {
+            crate::init_com();
+            std::thread::sleep(FIRST_CHECK);
+            loop {
+                check(false);
+                std::thread::sleep(EVERY);
+            }
+        });
+}
+
+/// Version of the update already downloaded and waiting, for the menu label.
 pub fn available() -> Option<String> {
     FOUND.lock().unwrap().as_ref().map(|u| u.version.clone())
 }
 
-/// Checks the releases page. `manual` is the menu click: it reports "up to date" and failures
-/// in a toast, while the silent check at startup only speaks up when there is an update.
+/// Checks the releases page and fetches the newer executable. `manual` is the menu click: it
+/// reports "up to date" and failures in a toast, while the hourly background check only
+/// speaks up once a new version has been downloaded.
 pub fn check(manual: bool) {
-    match fetch() {
+    match look() {
         Ok(Some(u)) => {
             let version = u.version.clone();
             *FOUND.lock().unwrap() = Some(u);
-            if let Err(e) = notify::show(
-                "SETTMetter update available",
-                &format!("Version {version} is ready. Right-click the widget and choose \u{201c}Update to v{version}\u{201d}."),
-            ) {
+            let freshly_ready = {
+                let mut notified = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
+                if notified.as_deref() != Some(version.as_str()) {
+                    *notified = Some(version.clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            if freshly_ready
+                && let Err(e) = notify::show(
+                    "SETTMetter update available",
+                    &format!("Version {version} is ready. Right-click the widget and choose \u{201c}Update to v{version}\u{201d}."),
+                )
+            {
                 diag::event("update", format!("toast failed: {e}"));
             }
         }
-        Ok(None) if manual => {
-            let _ = notify::show("SETTMetter", &format!("You are up to date (v{}).", env!("CARGO_PKG_VERSION")));
+        Ok(None) => {
+            if let Ok(path) = pending_path() {
+                let _ = std::fs::remove_file(path);
+            }
+            *FOUND.lock().unwrap() = None;
+            if manual {
+                let _ = notify::show("SETTMetter", &format!("You are up to date (v{}).", env!("CARGO_PKG_VERSION")));
+            }
         }
-        Ok(None) => {}
         Err(e) => {
             diag::event("update", &e);
             if manual {
@@ -57,9 +93,29 @@ pub fn check(manual: bool) {
     }
 }
 
-fn fetch() -> Result<Option<Update>, String> {
+/// Looks at the newest release, fetching its executable if it is newer and not cached yet.
+fn look() -> Result<Option<Update>, String> {
     let json = curl(&["-fsSL", "--max-time", "10", "-H", "Accept: application/vnd.github+json", API])?;
-    parse_release(&json, env!("CARGO_PKG_VERSION"))
+    let Some(update) = parse_release(&json, env!("CARGO_PKG_VERSION"))? else {
+        return Ok(None);
+    };
+    let staged = pending_path()?;
+    if is_exe(&staged, update.size) {
+        return Ok(Some(update));
+    }
+    let temp = staged.with_file_name("SETTMetter.new.tmp");
+    let _ = std::fs::remove_file(&temp);
+    let result = download(&update.url, &temp).and_then(|()| {
+        if is_exe(&temp, update.size) {
+            std::fs::rename(&temp, &staged).map_err(|e| format!("cannot keep the downloaded update: {e}"))
+        } else {
+            Err("downloaded file is not the release executable".into())
+        }
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.map(|()| Some(update))
 }
 
 #[derive(serde::Deserialize)]
@@ -99,26 +155,28 @@ fn newer(candidate: &str, current: &str) -> bool {
     matches!((version_of(candidate), version_of(current)), (Some(candidate), Some(current)) if candidate > current)
 }
 
-/// Downloads the release next to the running exe and puts it in place. The running image can
-/// be renamed (Windows allows it), which is the whole trick: the exe path is the new file by
-/// the time the caller relaunches it.
+fn pending_path() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("exe has no directory")?;
+    Ok(dir.join("SETTMetter.new.exe"))
+}
+
+/// Swaps the downloaded release next to the running exe. The running image can be renamed
+/// (Windows allows it): the exe path is the new file by the time the caller relaunches it.
 pub fn install() -> Result<(), String> {
     let update = FOUND.lock().unwrap().clone().ok_or("no update available")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("exe has no directory")?.to_path_buf();
     let staged = dir.join("SETTMetter.new.exe");
     let old = dir.join("SETTMetter.old.exe");
-    let _ = std::fs::remove_file(&staged);
+    if !is_exe(&staged, update.size) {
+        let _ = std::fs::remove_file(&staged);
+        *FOUND.lock().unwrap() = None;
+        return Err("downloaded update is missing; check again".into());
+    }
     let _ = std::fs::remove_file(&old);
-    let result = download(&update.url, &staged)
-        .and_then(|()| {
-            if is_exe(&staged, update.size) {
-                Ok(())
-            } else {
-                Err("downloaded file is not the release executable".into())
-            }
-        })
-        .and_then(|()| std::fs::rename(&exe, &old).map_err(|e| format!("cannot move the running exe: {e}")))
+    let result = std::fs::rename(&exe, &old)
+        .map_err(|e| format!("cannot move the running exe: {e}"))
         .and_then(|()| {
             std::fs::rename(&staged, &exe).map_err(|e| {
                 let _ = std::fs::rename(&old, &exe);
@@ -127,6 +185,8 @@ pub fn install() -> Result<(), String> {
         });
     if result.is_err() {
         let _ = std::fs::remove_file(&staged);
+    } else {
+        *FOUND.lock().unwrap() = None;
     }
     result
 }
@@ -136,7 +196,7 @@ pub fn cleanup() {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        for name in ["SETTMetter.old.exe", "SETTMetter.new.exe"] {
+        for name in ["SETTMetter.old.exe", "SETTMetter.new.exe", "SETTMetter.new.tmp"] {
             let _ = std::fs::remove_file(dir.join(name));
         }
     }
@@ -172,7 +232,7 @@ fn is_exe(path: &Path, expected: u64) -> bool {
 mod tests {
     use super::*;
 
-    const RELEASE: &str = r#"{"tag_name":"v1.6.3","assets":[{"name":"SETTMetter.exe","size":2186752,"browser_download_url":"https://example.invalid/SETTMetter.exe"}]}"#;
+    const RELEASE: &str = r#"{"tag_name":"v1.6.4","assets":[{"name":"SETTMetter.exe","size":2186752,"browser_download_url":"https://example.invalid/SETTMetter.exe"}]}"#;
 
     #[test]
     fn version_order_is_numeric_and_strict() {
@@ -187,18 +247,18 @@ mod tests {
 
     #[test]
     fn the_release_exe_is_offered_only_when_newer_and_plausible() {
-        let update = parse_release(RELEASE, "1.6.2").unwrap().expect("newer release");
+        let update = parse_release(RELEASE, "1.6.3").unwrap().expect("newer release");
         assert_eq!(
             update,
             Update {
-                version: "1.6.3".into(),
+                version: "1.6.4".into(),
                 url: "https://example.invalid/SETTMetter.exe".into(),
                 size: 2186752,
             }
         );
-        assert!(parse_release(RELEASE, "1.6.3").unwrap().is_none());
-        assert!(parse_release(&RELEASE.replace("SETTMetter.exe", "other.exe"), "1.6.2").is_err());
-        assert!(parse_release(&RELEASE.replace("2186752", "10"), "1.6.2").is_err());
-        assert!(parse_release("[]", "1.6.2").is_err());
+        assert!(parse_release(RELEASE, "1.6.4").unwrap().is_none());
+        assert!(parse_release(&RELEASE.replace("SETTMetter.exe", "other.exe"), "1.6.3").is_err());
+        assert!(parse_release(&RELEASE.replace("2186752", "10"), "1.6.3").is_err());
+        assert!(parse_release("[]", "1.6.3").is_err());
     }
 }

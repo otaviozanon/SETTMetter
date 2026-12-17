@@ -19,7 +19,7 @@ One native executable, no installer, no runtime, no service. The only network ac
 - **Microphone indicator** — a mic glyph at the right end of the widget, red and slashed while every active microphone is muted; click it to mute/unmute (it can be hidden in **Settings → Audio**). A configurable system-wide **mute shortcut** (**Settings → Audio → Mute shortcut**, `Break` by default) toggles the Windows microphone; when an app binds the same key (Discord's mute keybind), both toggle together, and the mic click sends that key too.
 - **Native look** — follows the light/dark taskbar theme, scales with DPI, uses Windows' own Fluent icons.
 - **Fallback tray icon** — keeps the settings menu reachable when every device and sensor is hidden.
-- **Updates** — checks the GitHub releases page at launch; when a new version exists, **Update to vX** in the menu downloads it and replaces the running exe (restarts automatically, still elevated).
+- **Updates** - checks the GitHub releases page at launch and once an hour; when a new version is downloaded it notifies, and **Update to vX** in the menu replaces the running exe (restarts automatically, still elevated).
 - **Private** — no telemetry, no accounts; the only outbound call is that update check.
 
 ## Install

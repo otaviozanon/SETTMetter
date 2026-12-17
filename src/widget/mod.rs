@@ -161,12 +161,8 @@ pub fn run() {
         // 64 KiB stack on some machines.
         let _ = std::thread::spawn(move || worker(controller_addr, rx));
         let _ = std::thread::spawn(move || sysmonitor_worker(controller_addr));
-        // Passive update check after the device sources have settled.
-        let _ = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_secs(10));
-            init_com();
-            update::check(false);
-        });
+        // Checks start after the device sources settle, then repeat hourly.
+        update::start();
 
         ensure_widget();
         SetTimer(controller, TIMER_PLACE, 1000, None);
