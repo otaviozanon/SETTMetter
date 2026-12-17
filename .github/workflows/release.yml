@@ -1,21 +1,78 @@
 name: Release
 
-# Push a tag like v0.1.0 to build and publish a release with the exe attached.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+# One release at a time so two quick pushes can't pick the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked
-      - uses: softprops/action-gh-release@v3
         with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test
+
+      - name: Compute next version
+        id: version
+        shell: pwsh
+        run: |
+          git fetch --tags --force
+          if (git tag --points-at HEAD --list 'v*') {
+            Write-Output "HEAD already tagged, skipping release"
+            "skip=true" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          "skip=false" >> $env:GITHUB_OUTPUT
+          $tags = git tag --list 'v*' |
+            ForEach-Object { $_ -replace '^v', '' } |
+            Where-Object { $_ -match '^\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_ }
+          if (-not $tags) {
+            $version = '1.0.0'
+          } else {
+            $last = [version]($tags | Select-Object -Last 1)
+            $version = "$($last.Major).$($last.Minor).$($last.Build + 1)"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Output "Next version: $version"
+
+      - name: Set version
+        if: steps.version.outputs.skip == 'false'
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $path = "Cargo.toml"
+          $text = [IO.File]::ReadAllText($path)
+          $next = [regex]::Replace($text, '(?m)^version = "[^"]*"', "version = `"$version`"")
+          [IO.File]::WriteAllText($path, $next)
+          $line = (Select-String -Path $path -Pattern '^version =').Line.Trim()
+          if ($line -ne "version = `"$version`"") { throw "Version not set: $line" }
+          Write-Output "Set $line"
+
+      - name: Build
+        if: steps.version.outputs.skip == 'false'
+        run: cargo build --release
+
+      - uses: softprops/action-gh-release@v3
+        if: steps.version.outputs.skip == 'false'
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: SETTMetter ${{ steps.version.outputs.version }}
           files: target/release/SETTMetter.exe
           generate_release_notes: true

@@ -1,8 +1,8 @@
 //! Update check and self-update against the GitHub releases page.
 //!
 //! `curl.exe` (ships with Windows 11) does the HTTPS, so the app itself carries no network
-//! stack. The release asset is not signed: the only integrity here is GitHub over TLS, which
-//! is why the check is passive and the swap only happens when the user picks the menu item.
+//! stack. The release asset is not signed: the only integrity here is GitHub over TLS, the
+//! asset size from the release API and the executable header.
 
 use crate::{diag, notify};
 use std::io::Read;
@@ -14,11 +14,13 @@ const ASSET: &str = "SETTMetter.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Guard against an HTML error page or a truncated download being swapped in.
 const MIN_EXE: u64 = 300 * 1024;
+const MAX_EXE: u64 = 30 * 1024 * 1024;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 struct Update {
     version: String,
     url: String,
+    size: u64,
 }
 
 static FOUND: Mutex<Option<Update>> = Mutex::new(None);
@@ -57,32 +59,44 @@ pub fn check(manual: bool) {
 
 fn fetch() -> Result<Option<Update>, String> {
     let json = curl(&["-fsSL", "--max-time", "10", "-H", "Accept: application/vnd.github+json", API])?;
-    let release: serde_json::Value = serde_json::from_str(&json).map_err(|e| format!("bad release json: {e}"))?;
-    let tag = release.get("tag_name").and_then(|v| v.as_str()).ok_or("release has no tag_name")?;
-    let version = tag.trim_start_matches('v').to_string();
-    if !newer(&version, env!("CARGO_PKG_VERSION")) {
-        return Ok(None);
-    }
-    let url = release
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .and_then(|assets| assets.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(ASSET)))
-        .and_then(|a| a.get("browser_download_url"))
-        .and_then(|v| v.as_str())
-        .ok_or("release has no SETTMetter.exe asset")?;
-    Ok(Some(Update { version, url: url.to_string() }))
+    parse_release(&json, env!("CARGO_PKG_VERSION"))
 }
 
-/// `1.10.0` > `1.9.9`. Pre-release suffixes count as zero, so they never win over a release.
+#[derive(serde::Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+
+#[derive(serde::Deserialize)]
+struct Asset {
+    name: String,
+    size: u64,
+    browser_download_url: String,
+}
+
+/// The newest release's executable, when its tag is newer than `current`.
+fn parse_release(json: &str, current: &str) -> Result<Option<Update>, String> {
+    let release: Release = serde_json::from_str(json).map_err(|e| format!("bad release json: {e}"))?;
+    let version = release.tag_name.trim_start_matches(['v', 'V']).to_string();
+    if !newer(&version, current) {
+        return Ok(None);
+    }
+    let asset = release.assets.iter().find(|asset| asset.name == ASSET).ok_or("release has no SETTMetter.exe asset")?;
+    if !(MIN_EXE..=MAX_EXE).contains(&asset.size) || asset.browser_download_url.is_empty() {
+        return Err(format!("release asset {ASSET} has an implausible size"));
+    }
+    Ok(Some(Update { version, url: asset.browser_download_url.clone(), size: asset.size }))
+}
+
+/// Strict three-number version: `1.10.0` > `1.9.9`; anything else never wins.
+fn version_of(text: &str) -> Option<[u64; 3]> {
+    let parts: Vec<u64> = text.split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+    parts.try_into().ok()
+}
+
 fn newer(candidate: &str, current: &str) -> bool {
-    let parts = |s: &str| {
-        let mut out = [0u64; 3];
-        for (i, part) in s.split(['.', '-', '+']).take(3).enumerate() {
-            out[i] = part.parse().unwrap_or(0);
-        }
-        out
-    };
-    parts(candidate) > parts(current)
+    matches!((version_of(candidate), version_of(current)), (Some(candidate), Some(current)) if candidate > current)
 }
 
 /// Downloads the release next to the running exe and puts it in place. The running image can
@@ -96,17 +110,25 @@ pub fn install() -> Result<(), String> {
     let old = dir.join("SETTMetter.old.exe");
     let _ = std::fs::remove_file(&staged);
     let _ = std::fs::remove_file(&old);
-    download(&update.url, &staged)?;
-    if !is_exe(&staged) {
+    let result = download(&update.url, &staged)
+        .and_then(|()| {
+            if is_exe(&staged, update.size) {
+                Ok(())
+            } else {
+                Err("downloaded file is not the release executable".into())
+            }
+        })
+        .and_then(|()| std::fs::rename(&exe, &old).map_err(|e| format!("cannot move the running exe: {e}")))
+        .and_then(|()| {
+            std::fs::rename(&staged, &exe).map_err(|e| {
+                let _ = std::fs::rename(&old, &exe);
+                format!("cannot put the new exe in place: {e}")
+            })
+        });
+    if result.is_err() {
         let _ = std::fs::remove_file(&staged);
-        return Err("downloaded file is not an executable".into());
     }
-    std::fs::rename(&exe, &old).map_err(|e| format!("cannot move the running exe: {e}"))?;
-    if let Err(e) = std::fs::rename(&staged, &exe) {
-        let _ = std::fs::rename(&old, &exe);
-        return Err(format!("cannot put the new exe in place: {e}"));
-    }
-    Ok(())
+    result
 }
 
 /// Removes the files a previous self-update left behind.
@@ -138,9 +160,10 @@ fn curl(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn is_exe(path: &Path) -> bool {
+fn is_exe(path: &Path, expected: u64) -> bool {
     let mut head = [0u8; 2];
-    std::fs::metadata(path).is_ok_and(|m| m.len() > MIN_EXE)
+    (MIN_EXE..=MAX_EXE).contains(&expected)
+        && std::fs::metadata(path).is_ok_and(|m| m.len() == expected)
         && std::fs::File::open(path).is_ok_and(|mut f| f.read_exact(&mut head).is_ok())
         && &head == b"MZ"
 }
@@ -149,8 +172,10 @@ fn is_exe(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    const RELEASE: &str = r#"{"tag_name":"v1.6.3","assets":[{"name":"SETTMetter.exe","size":2186752,"browser_download_url":"https://example.invalid/SETTMetter.exe"}]}"#;
+
     #[test]
-    fn version_order_is_numeric() {
+    fn version_order_is_numeric_and_strict() {
         assert!(newer("1.10.0", "1.9.9"));
         assert!(newer("2.0.0", "1.99.99"));
         assert!(newer("1.2.1", "1.2.0"));
@@ -158,5 +183,22 @@ mod tests {
         assert!(!newer("1.2", "1.2.0"));
         assert!(!newer("1.2.0-beta", "1.2.0"));
         assert!(!newer("garbage", "1.0.0"));
+    }
+
+    #[test]
+    fn the_release_exe_is_offered_only_when_newer_and_plausible() {
+        let update = parse_release(RELEASE, "1.6.2").unwrap().expect("newer release");
+        assert_eq!(
+            update,
+            Update {
+                version: "1.6.3".into(),
+                url: "https://example.invalid/SETTMetter.exe".into(),
+                size: 2186752,
+            }
+        );
+        assert!(parse_release(RELEASE, "1.6.3").unwrap().is_none());
+        assert!(parse_release(&RELEASE.replace("SETTMetter.exe", "other.exe"), "1.6.2").is_err());
+        assert!(parse_release(&RELEASE.replace("2186752", "10"), "1.6.2").is_err());
+        assert!(parse_release("[]", "1.6.2").is_err());
     }
 }
