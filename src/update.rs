@@ -6,10 +6,11 @@
 //! in the background and only swapped in when the user picks it from the menu.
 
 use crate::{diag, notify};
+use std::io;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const API: &str = "https://api.github.com/repos/otaviozanon/SETTMetter/releases/latest";
 const ASSET: &str = "SETTMetter.exe";
@@ -174,12 +175,16 @@ pub fn install() -> Result<(), String> {
         *FOUND.lock().unwrap() = None;
         return Err("downloaded update is missing; check again".into());
     }
-    let _ = std::fs::remove_file(&old);
-    let result = std::fs::rename(&exe, &old)
+    patiently(|| match std::fs::remove_file(&old) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    })
+    .map_err(|e| format!("cannot remove the old exe: {e}"))?;
+    let result = patiently(|| std::fs::rename(&exe, &old))
         .map_err(|e| format!("cannot move the running exe: {e}"))
         .and_then(|()| {
-            std::fs::rename(&staged, &exe).map_err(|e| {
-                let _ = std::fs::rename(&old, &exe);
+            patiently(|| std::fs::rename(&staged, &exe)).map_err(|e| {
+                let _ = patiently(|| std::fs::rename(&old, &exe));
                 format!("cannot put the new exe in place: {e}")
             })
         });
@@ -189,6 +194,19 @@ pub fn install() -> Result<(), String> {
         *FOUND.lock().unwrap() = None;
     }
     result
+}
+
+/// A scanner or the departing process can hold a file for a few ms mid-swap.
+fn patiently<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let started = Instant::now();
+    loop {
+        match step() {
+            Err(_) if started.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Removes the files a previous self-update left behind.
