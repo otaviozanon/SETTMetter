@@ -96,7 +96,16 @@ pub fn check(manual: bool) {
 
 /// Looks at the newest release, fetching its executable if it is newer and not cached yet.
 fn look() -> Result<Option<Update>, String> {
-    let json = curl(&["-fsSL", "--max-time", "10", "-H", "Accept: application/vnd.github+json", API])?;
+    let json = curl_retry(&[
+        "-fsSL",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "10",
+        "-H",
+        "Accept: application/vnd.github+json",
+        API,
+    ])?;
     let Some(update) = parse_release(&json, env!("CARGO_PKG_VERSION"))? else {
         return Ok(None);
     };
@@ -222,7 +231,45 @@ pub fn cleanup() {
 
 fn download(url: &str, path: &Path) -> Result<(), String> {
     let target = path.to_string_lossy().into_owned();
-    curl(&["-fsSL", "--max-time", "120", "-o", &target, url]).map(|_| ())
+    let mut last = String::new();
+    for attempt in 0..3 {
+        let _ = std::fs::remove_file(path);
+        match curl(&[
+            "-fsSL",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "120",
+            "-o",
+            &target,
+            url,
+        ]) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                last = e;
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        }
+    }
+    Err(last)
+}
+
+fn curl_retry(args: &[&str]) -> Result<String, String> {
+    let mut last = String::new();
+    for attempt in 0..3 {
+        match curl(args) {
+            Ok(out) => return Ok(out),
+            Err(e) => {
+                last = e;
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        }
+    }
+    Err(last)
 }
 
 fn curl(args: &[&str]) -> Result<String, String> {
