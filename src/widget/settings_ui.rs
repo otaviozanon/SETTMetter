@@ -93,6 +93,8 @@ enum Id {
     AudioPanel,
     AudioMic,
     MuteShortcut,
+    MuteSound(u32),
+    MuteVolume,
     ShowMic,
     AudioLock,
     AudioSeparate,
@@ -152,6 +154,14 @@ enum Row {
         danger: bool,
         enabled: bool,
     },
+    Shortcut {
+        id: Id,
+        label: String,
+        hint: String,
+        keys: Vec<String>,
+        active: bool,
+        capturing: bool,
+    },
     Note(String),
 }
 
@@ -207,6 +217,17 @@ enum RowLayout {
         text: String,
         danger: bool,
         enabled: bool,
+    },
+    Shortcut {
+        id: Id,
+        rect: RectPx,
+        label_rect: RectPx,
+        hint_rect: RectPx,
+        label: String,
+        hint: String,
+        keys: Vec<(RectPx, String)>,
+        active: bool,
+        capturing: bool,
     },
     Note {
         rect: RectPx,
@@ -525,6 +546,9 @@ impl Data {
                 } if *enabled && rect.contains(x, y) => {
                     return Some(id.clone());
                 }
+                RowLayout::Shortcut { id, rect, .. } if rect.contains(x, y) => {
+                    return Some(id.clone());
+                }
                 RowLayout::Slider { id, rect, .. } if rect.contains(x, y) => {
                     return Some(id.clone());
                 }
@@ -815,6 +839,67 @@ fn layout_column(
                     text: label,
                     danger,
                     enabled,
+                });
+                y += h + gap;
+            }
+            Row::Shortcut {
+                id,
+                label,
+                hint,
+                keys,
+                active,
+                capturing,
+            } => {
+                let h = px(82.0, s);
+                let rect = RectPx::from_xywh(content.left, y, content.width(), h);
+                let pad_x = px(12.0, s);
+                let title_top = rect.top + px(10.0, s);
+                let title_bottom = title_top + px(16.0, s);
+                let label_rect = RectPx::new(
+                    rect.left + pad_x,
+                    title_top,
+                    rect.left + rect.width() / 2,
+                    title_bottom,
+                );
+                let hint_rect = RectPx::new(
+                    rect.left + rect.width() / 2,
+                    title_top,
+                    rect.right - pad_x,
+                    title_bottom,
+                );
+                let key_h = px(30.0, s);
+                let key_top = rect.top + px(40.0, s);
+                let key_pad = px(11.0, s);
+                let min_key_w = px(32.0, s);
+                let plus_w = px(18.0, s);
+                let right_limit = rect.right - pad_x;
+                let mut laid = Vec::new();
+                let mut x = rect.left + pad_x;
+                for (i, key) in keys.iter().enumerate() {
+                    if i > 0 {
+                        x += plus_w;
+                    }
+                    let text_w = measure_text_width(dc, fonts.get(FontRole::Body11_5Semi), key);
+                    let mut w = (text_w + key_pad * 2).max(min_key_w);
+                    if x + w > right_limit {
+                        w = right_limit - x;
+                    }
+                    if w < px(14.0, s) {
+                        break;
+                    }
+                    laid.push((RectPx::from_xywh(x, key_top, w, key_h), key.clone()));
+                    x += w;
+                }
+                rows.push(RowLayout::Shortcut {
+                    id,
+                    rect,
+                    label_rect,
+                    hint_rect,
+                    label,
+                    hint,
+                    keys: laid,
+                    active,
+                    capturing,
                 });
                 y += h + gap;
             }
@@ -1114,23 +1199,45 @@ fn audio_page(capturing_shortcut: bool) -> Vec<Row> {
         checked: settings::show_mic(),
         enabled: true,
     });
-    rows.push(Row::Action {
+    let shortcut = settings::mute_shortcut();
+    let parts = crate::hotkey::shortcut_parts(shortcut);
+    let (keys, active, hint) = if capturing_shortcut {
+        (vec!["Press a key...".to_string()], true, "Esc removes")
+    } else if parts.is_empty() {
+        (vec!["Not set".to_string()], false, "Click to set")
+    } else {
+        (parts, true, "Click to change")
+    };
+    rows.push(Row::Shortcut {
         id: Id::MuteShortcut,
-        label: if capturing_shortcut {
-            "Press a key... (Esc removes)".to_string()
-        } else {
-            format!(
-                "Mute shortcut: {}",
-                crate::hotkey::shortcut_label(settings::mute_shortcut())
-            )
-        },
-        danger: false,
-        enabled: true,
+        label: "MUTE SHORTCUT".to_string(),
+        hint: hint.to_string(),
+        keys,
+        active,
+        capturing: capturing_shortcut,
     });
     rows.push(Row::Note(
         "System-wide. The same key as Discord's mute toggles both; clicking the mic sends it too."
             .to_string(),
     ));
+    rows.push(Row::Section("MUTE SOUND"));
+    rows.push(Row::Pill {
+        options: crate::sound::NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (*name, Id::MuteSound(i as u32)))
+            .collect(),
+        selected: settings::mute_sound() as usize,
+    });
+    rows.push(Row::Slider {
+        id: Id::MuteVolume,
+        label: "Sound volume".to_string(),
+        value: settings::mute_volume(),
+        min: crate::sound::VOLUME_MIN,
+        max: crate::sound::VOLUME_MAX,
+        step: 5,
+        unit: "%",
+    });
     rows.push(Row::Toggle {
         id: Id::AudioLock,
         label: "Lock default devices".to_string(),
@@ -1294,6 +1401,9 @@ impl Data {
                     settings::set_widget_spacing(value);
                     unsafe { redraw() };
                 }
+                Id::MuteVolume if settings::mute_volume() != value => {
+                    settings::set_mute_volume(value);
+                }
                 _ => {}
             }
             self.relayout();
@@ -1369,7 +1479,7 @@ fn activate(data: &mut Data, id: Id) -> bool {
             settings::set_widget_offset(0);
             unsafe { super::place() };
         }
-        Id::Offset | Id::CpuThreshold | Id::GpuThreshold | Id::Spacing => {}
+        Id::Offset | Id::CpuThreshold | Id::GpuThreshold | Id::Spacing | Id::MuteVolume => {}
         Id::LowBattery => settings::set_alerts(!settings::alerts_enabled()),
         Id::Autostart => settings::set_autostart(!settings::autostart_enabled()),
         Id::Refresh => wake(),
@@ -1391,6 +1501,10 @@ fn activate(data: &mut Data, id: Id) -> bool {
         }
         Id::MuteShortcut => {
             data.capturing_shortcut = true;
+        }
+        Id::MuteSound(sound) => {
+            settings::set_mute_sound(sound);
+            crate::sound::preview(sound);
         }
         Id::AudioMic => {
             if let Some(engine) = crate::audio::engine() {
@@ -1670,6 +1784,43 @@ fn paint_shapes(canvas: &mut Canvas<'_>, data: &Data, theme: &Theme) {
                     canvas.fill_round_rect(*rect, 7.0 * s, Some(fill), None);
                 }
             }
+            RowLayout::Shortcut {
+                id,
+                rect,
+                keys,
+                active,
+                capturing,
+                ..
+            } => {
+                let hovered = data.hover.as_ref() == Some(id);
+                let fill = if *capturing {
+                    theme.bg_elev
+                } else if hovered {
+                    theme.bg_hover
+                } else {
+                    theme.bg_recess
+                };
+                let border = if *capturing {
+                    theme.inv_bg
+                } else if hovered {
+                    theme.border_strong
+                } else {
+                    theme.border
+                };
+                canvas.fill_round_rect(*rect, 9.0 * s, Some(fill), Some((border, bw)));
+                for (key_rect, _) in keys {
+                    if *active {
+                        canvas.fill_round_rect(*key_rect, 6.0 * s, Some(theme.inv_bg), None);
+                    } else {
+                        canvas.fill_round_rect(
+                            *key_rect,
+                            6.0 * s,
+                            Some(theme.bg_pill),
+                            Some((theme.border_strong, bw)),
+                        );
+                    }
+                }
+            }
             RowLayout::IconCheck {
                 id,
                 rect,
@@ -1935,6 +2086,63 @@ fn paint_text(hdc: HDC, data: &Data, theme: &Theme) {
                     true,
                 );
             }
+            RowLayout::Shortcut {
+                rect,
+                label_rect,
+                hint_rect,
+                label,
+                hint,
+                keys,
+                active,
+                capturing,
+                ..
+            } => {
+                if !row_intersects(data, *rect) {
+                    continue;
+                }
+                draw_text(
+                    hdc,
+                    fonts.get(FontRole::Sub10_5Semi),
+                    label,
+                    *label_rect,
+                    if *capturing { theme.text } else { theme.text_sec },
+                    TextAlign::Left,
+                    true,
+                );
+                draw_text(
+                    hdc,
+                    fonts.get(FontRole::Sub10_5Reg),
+                    hint,
+                    *hint_rect,
+                    if *capturing { theme.text } else { theme.text_muted },
+                    TextAlign::Right,
+                    true,
+                );
+                let mut previous_right = None;
+                for (key_rect, key) in keys {
+                    if let Some(right) = previous_right {
+                        draw_text(
+                            hdc,
+                            fonts.get(FontRole::Body11_5Med),
+                            "+",
+                            RectPx::new(right, key_rect.top, key_rect.left, key_rect.bottom),
+                            theme.text_muted,
+                            TextAlign::Center,
+                            false,
+                        );
+                    }
+                    draw_text(
+                        hdc,
+                        fonts.get(FontRole::Body11_5Semi),
+                        key,
+                        *key_rect,
+                        if *active { theme.inv_text } else { theme.text_muted },
+                        TextAlign::Center,
+                        true,
+                    );
+                    previous_right = Some(key_rect.right);
+                }
+            }
             RowLayout::Note { rect, text } => {
                 if !row_intersects(data, *rect) {
                     continue;
@@ -2090,7 +2298,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             let data = unsafe { &mut *ptr };
             let (x, y) = lparam_point(lp);
-            if data.drag.take().is_some() {
+            if let Some(id) = data.drag.take() {
+                if id == Id::MuteVolume {
+                    crate::sound::preview(settings::mute_sound());
+                }
                 unsafe {
                     let _ = ReleaseCapture();
                 }

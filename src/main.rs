@@ -140,6 +140,7 @@ mod sonix;
 mod sony_headphones;
 mod sony_inzone;
 mod sony_inzone_serial;
+mod sound;
 mod soundcore;
 mod sprime;
 mod steelseries;

@@ -191,20 +191,30 @@ impl AudioEngine {
     }
 
     pub fn toggle_active_mics_mute(&self) -> AppState {
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        if self
-            .tx
-            .send(EngineMsg::ToggleActiveMicsMute { reply: reply_tx })
-            .is_ok()
-            && let Ok(updated) = reply_rx.recv()
-        {
-            return updated;
+        let updated = {
+            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+            if self
+                .tx
+                .send(EngineMsg::ToggleActiveMicsMute { reply: reply_tx })
+                .is_ok()
+                && let Ok(updated) = reply_rx.recv()
+            {
+                updated
+            } else {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.toggle_active_mics_mute();
+                let _ = store::save_state(&guard);
+                guard.clone()
+            }
+        };
+        let has_mic = updated.devices.iter().any(|d| {
+            d.flow == DeviceFlow::Input
+                && (d.id == updated.roles.default_input_id || d.id == updated.roles.comms_input_id)
+        });
+        if has_mic {
+            crate::sound::play_mute_state(updated.are_active_mics_muted());
         }
-
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.toggle_active_mics_mute();
-        let _ = store::save_state(&guard);
-        guard.clone()
+        updated
     }
 
     pub fn snapshot(&self) -> AppState {

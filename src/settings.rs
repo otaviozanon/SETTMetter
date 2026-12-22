@@ -38,6 +38,8 @@ struct Cache {
     widget_spacing: i32,
     mute_vk: Option<u32>,
     mute_mods: u32,
+    mute_sound: u32,
+    mute_volume: i32,
     show_mic: bool,
 }
 
@@ -68,6 +70,12 @@ fn cache() -> Cache {
                 Some(_) => None,
             },
             mute_mods: read_dword(APP_KEY, "MuteMods").unwrap_or(0) & 0x0F,
+            mute_sound: read_dword(APP_KEY, "MuteSound")
+                .filter(|&v| v < crate::sound::SOUND_COUNT)
+                .unwrap_or(crate::sound::DEFAULT_SOUND),
+            mute_volume: read_dword(APP_KEY, "MuteVolume")
+                .map(|v| (v as i32).clamp(crate::sound::VOLUME_MIN, crate::sound::VOLUME_MAX))
+                .unwrap_or(crate::sound::DEFAULT_VOLUME),
             show_mic: read_dword(APP_KEY, "ShowMic") != Some(0),
         });
     }
@@ -93,6 +101,27 @@ pub fn set_mute_shortcut(shortcut: Option<(u32, u32)>) {
         }
         None => write_dword(APP_KEY, "MuteVk", 0xFFFF),
     }
+    invalidate_cache();
+}
+
+/// Which synthesized cue plays when the microphone is muted or unmuted (see `sound::NAMES`).
+pub fn mute_sound() -> u32 {
+    cache().mute_sound
+}
+
+pub fn set_mute_sound(sound: u32) {
+    write_dword(APP_KEY, "MuteSound", sound.min(crate::sound::SOUND_COUNT - 1));
+    invalidate_cache();
+}
+
+/// Volume (0-100) of the mute/unmute cue.
+pub fn mute_volume() -> i32 {
+    cache().mute_volume
+}
+
+pub fn set_mute_volume(volume: i32) {
+    let volume = volume.clamp(crate::sound::VOLUME_MIN, crate::sound::VOLUME_MAX);
+    write_dword(APP_KEY, "MuteVolume", volume as u32);
     invalidate_cache();
 }
 

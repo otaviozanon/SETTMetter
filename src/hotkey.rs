@@ -83,10 +83,11 @@ pub fn is_modifier(vk: u16) -> bool {
     matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
 
-/// Human-readable name for a configured shortcut, e.g. `Ctrl + Shift + M`.
-pub fn shortcut_label(shortcut: Option<(u32, u32)>) -> String {
+/// Individual key names for a configured shortcut, e.g. `["Ctrl", "Shift", "M"]`. Empty when
+/// unbound.
+pub fn shortcut_parts(shortcut: Option<(u32, u32)>) -> Vec<String> {
     let Some((vk, mods)) = shortcut else {
-        return "None".to_string();
+        return Vec::new();
     };
     let mut parts = Vec::new();
     if mods & MOD_CTRL != 0 {
@@ -102,7 +103,7 @@ pub fn shortcut_label(shortcut: Option<(u32, u32)>) -> String {
         parts.push("Win".to_string());
     }
     parts.push(key_name(vk as u16));
-    parts.join(" + ")
+    parts
 }
 
 fn key_name(vk: u16) -> String {
@@ -226,4 +227,20 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         }
     }
     CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_parts_split_modifiers_and_key() {
+        let parts = shortcut_parts(Some((0x4D, MOD_CTRL | MOD_SHIFT)));
+        assert_eq!(parts, vec!["Ctrl".to_string(), "Shift".to_string(), "M".to_string()]);
+    }
+
+    #[test]
+    fn unbound_shortcut_has_no_parts() {
+        assert!(shortcut_parts(None).is_empty());
+    }
 }
