@@ -38,9 +38,12 @@ struct Cache {
     widget_spacing: i32,
     mute_vk: Option<u32>,
     mute_mods: u32,
+    audio_mute_vk: Option<u32>,
+    audio_mute_mods: u32,
     mute_sound: u32,
     mute_volume: i32,
     show_mic: bool,
+    show_volume: bool,
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -70,6 +73,12 @@ fn cache() -> Cache {
                 Some(_) => None,
             },
             mute_mods: read_dword(APP_KEY, "MuteMods").unwrap_or(0) & 0x0F,
+            audio_mute_vk: match read_dword(APP_KEY, "AudioMuteVk") {
+                Some(0xFFFF) | None => None,
+                Some(vk) if vk <= 0xFF => Some(vk),
+                Some(_) => None,
+            },
+            audio_mute_mods: read_dword(APP_KEY, "AudioMuteMods").unwrap_or(0) & 0x0F,
             mute_sound: read_dword(APP_KEY, "MuteSound")
                 .filter(|&v| v < crate::sound::SOUND_COUNT)
                 .unwrap_or(crate::sound::DEFAULT_SOUND),
@@ -77,6 +86,7 @@ fn cache() -> Cache {
                 .map(|v| (v as i32).clamp(crate::sound::VOLUME_MIN, crate::sound::VOLUME_MAX))
                 .unwrap_or(crate::sound::DEFAULT_VOLUME),
             show_mic: read_dword(APP_KEY, "ShowMic") != Some(0),
+            show_volume: read_dword(APP_KEY, "ShowVolume") != Some(0),
         });
     }
     guard.clone().unwrap()
@@ -100,6 +110,23 @@ pub fn set_mute_shortcut(shortcut: Option<(u32, u32)>) {
             write_dword(APP_KEY, "MuteMods", mods & 0x0F);
         }
         None => write_dword(APP_KEY, "MuteVk", 0xFFFF),
+    }
+    invalidate_cache();
+}
+
+/// System-wide mute shortcut for the default playback output.
+pub fn audio_mute_shortcut() -> Option<(u32, u32)> {
+    let cache = cache();
+    cache.audio_mute_vk.map(|vk| (vk, cache.audio_mute_mods))
+}
+
+pub fn set_audio_mute_shortcut(shortcut: Option<(u32, u32)>) {
+    match shortcut {
+        Some((vk, mods)) => {
+            write_dword(APP_KEY, "AudioMuteVk", vk & 0xFF);
+            write_dword(APP_KEY, "AudioMuteMods", mods & 0x0F);
+        }
+        None => write_dword(APP_KEY, "AudioMuteVk", 0xFFFF),
     }
     invalidate_cache();
 }
@@ -133,6 +160,16 @@ pub fn show_mic() -> bool {
 
 pub fn set_show_mic(on: bool) {
     write_dword(APP_KEY, "ShowMic", u32::from(on));
+    invalidate_cache();
+}
+
+/// Whether the volume/output glyph is drawn in the widget.
+pub fn show_volume() -> bool {
+    cache().show_volume
+}
+
+pub fn set_show_volume(on: bool) {
+    write_dword(APP_KEY, "ShowVolume", u32::from(on));
     invalidate_cache();
 }
 

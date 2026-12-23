@@ -82,6 +82,8 @@ struct App {
     layout: Option<render::Layout>,
     /// Clickable rect of the microphone segment from the last render, in widget coordinates.
     mic: Option<(i32, i32, i32, i32)>,
+    /// Clickable rect of the output-volume segment from the last render.
+    volume: Option<(i32, i32, i32, i32)>,
     /// The main window; recreated on demand, kept across focus changes.
     settings: Option<settings_ui::SettingsWindow>,
 }
@@ -97,6 +99,7 @@ thread_local! {
             size: (0, 0),
             layout: None,
             mic: None,
+            volume: None,
             settings: None,
         })
     };
@@ -149,7 +152,7 @@ pub fn run() {
         let _ = WAKE.set(tx);
         let controller_addr = controller as usize;
         crate::audio::start(controller_addr as isize);
-        if settings::mute_shortcut().is_some() {
+        if settings::mute_shortcut().is_some() || settings::audio_mute_shortcut().is_some() {
             crate::hotkey::install(controller as isize);
         }
         // Default stack: the Windows/COM call chains (WinRT Bluetooth, PDH, hidapi) overflow a
@@ -842,7 +845,12 @@ unsafe fn redraw() {
             lines.push(String::new());
         }
         let name_of = |id: &str| state.device(id).map(|d| d.name.clone()).unwrap_or_else(|| "none".to_string());
-        lines.push(format!("Output: {} ({})", name_of(&state.roles.default_output_id), if state.lock_enabled { "locked" } else { "unlocked" }));
+        lines.push(format!(
+            "Output: {} ({}, {})",
+            name_of(&state.roles.default_output_id),
+            if state.lock_enabled { "locked" } else { "unlocked" },
+            if state.are_active_outputs_muted() { "muted" } else { "live" }
+        ));
         let mic = state.device(&state.roles.default_input_id);
         let mic_name = name_of(&state.roles.default_input_id);
         lines.push(format!("Mic: {mic_name} ({})", if mic.is_some_and(|d| d.muted) { "muted" } else { "live" }));
@@ -850,7 +858,7 @@ unsafe fn redraw() {
     // `Some(muted)` when there is an active microphone to show and toggle. Always the Windows
     // endpoint state: with Discord sync on, Break (or our click) toggles this AND Discord.
     let mic = if settings::show_mic() {
-        audio.and_then(|state| {
+        audio.as_ref().and_then(|state| {
             let has_mic = state.devices.iter().any(|d| {
                 d.flow == crate::audio::model::DeviceFlow::Input
                     && (d.id == state.roles.default_input_id || d.id == state.roles.comms_input_id)
@@ -860,13 +868,29 @@ unsafe fn redraw() {
     } else {
         None
     };
+    let output_muted = if settings::show_volume() {
+        audio.as_ref().and_then(|state| {
+            let has_output = state.devices.iter().any(|d| {
+                d.flow == crate::audio::model::DeviceFlow::Output
+                    && (d.id == state.roles.default_output_id
+                        || d.id == state.roles.comms_output_id)
+            });
+            has_output.then(|| state.are_active_outputs_muted())
+        })
+    } else {
+        None
+    };
     set_tooltip_text(&lines);
-    let all_hidden = items.is_empty() && sys.as_ref().is_none_or(|s| s.all_hidden()) && mic.is_none();
+    let all_hidden = items.is_empty()
+        && sys.as_ref().is_none_or(|s| s.all_hidden())
+        && mic.is_none()
+        && output_muted.is_none();
     tray::set_tray_icon(all_hidden);
-    let rendered = if items.is_empty() && sys.is_none() && mic.is_none() {
+    let rendered = if items.is_empty() && sys.is_none() && mic.is_none() && output_muted.is_none() {
         render::Rendered {
             size: (0, 0),
             mic: None,
+            volume: None,
         }
     } else {
         render::draw(
@@ -878,6 +902,7 @@ unsafe fn redraw() {
             layout,
             light,
             mic,
+            output_muted,
             settings::widget_spacing(),
         )
     };
@@ -886,6 +911,7 @@ unsafe fn redraw() {
         a.size = size;
         a.layout = Some(layout);
         a.mic = rendered.mic;
+        a.volume = rendered.volume;
     });
     place();
 }
@@ -997,6 +1023,12 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             redraw();
         }
+        crate::hotkey::WM_APP_AUDIO_MUTE_KEY => {
+            if let Some(engine) = crate::audio::engine() {
+                engine.toggle_active_outputs_mute();
+            }
+            redraw();
+        }
         WM_APP_SETTINGS => {
             // The tray icon callback fires for every mouse message; only open on a real click.
             let mouse = lp as u32;
@@ -1039,11 +1071,25 @@ fn on_mic(lp: LPARAM) -> bool {
     })
 }
 
+/// True when the click landed on the volume segment of the widget.
+fn on_volume(lp: LPARAM) -> bool {
+    let x = (lp & 0xFFFF) as i16 as i32;
+    let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+    with(|a| a.volume).is_some_and(|(vx, vy, vw, vh)| {
+        x >= vx && x < vx + vw && y >= vy && y < vy + vh
+    })
+}
+
 unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONUP => {
-            // Only the mic glyph reacts to a left click; the rest of the widget ignores it.
-            if on_mic(lp) {
+            // Only the volume and microphone glyphs react to a left click.
+            if on_volume(lp) {
+                if let Some(engine) = crate::audio::engine() {
+                    engine.toggle_active_outputs_mute();
+                }
+                redraw();
+            } else if on_mic(lp) {
                 if let Some((vk, mods)) = settings::mute_shortcut()
                     && crate::hotkey::discord_running()
                 {
@@ -1058,10 +1104,12 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             0
         }
         WM_RBUTTONUP => {
-            // Right click on the mic opens the same main window on Audio General; anywhere
+            // Right click on the volume opens Audio Output, on the mic Audio Input; anywhere
             // else it opens the settings window.
-            if on_mic(lp) {
-                settings_ui::open_audio();
+            if on_volume(lp) {
+                settings_ui::open_audio_output();
+            } else if on_mic(lp) {
+                settings_ui::open_audio_input();
             } else {
                 settings_ui::open();
             }

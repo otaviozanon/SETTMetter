@@ -33,14 +33,19 @@ fn icon(kind: Kind) -> &'static str {
 
 /// Microphone glyph, appended after the sensors as its own clickable segment.
 const MIC_GLYPH: &str = "\u{E720}";
+/// Output volume glyph, before the microphone as its own clickable segment.
+const VOLUME_GLYPH: &str = "\u{E767}";
 /// Item index that never collides with a device or the sensor group.
 const MIC_ITEM: usize = usize::MAX;
+const VOLUME_ITEM: usize = usize::MAX - 1;
 
 /// What a render produced, beyond the bitmap already pushed to the window.
 pub struct Rendered {
     pub size: (i32, i32),
     /// Clickable microphone segment, in widget coordinates.
     pub mic: Option<(i32, i32, i32, i32)>,
+    /// Clickable volume/output segment, in widget coordinates.
+    pub volume: Option<(i32, i32, i32, i32)>,
 }
 
 struct Seg {
@@ -87,6 +92,7 @@ pub unsafe fn draw(
     layout: Layout,
     light: bool,
     mic_muted: Option<bool>,
+    output_muted: Option<bool>,
     // Gap multiplier in percent: 100 keeps the default rhythm, lower values pack the widget.
     spacing: i32,
 ) -> Rendered {
@@ -192,11 +198,16 @@ pub unsafe fn draw(
         }
     }
 
-    // Microphone: a mic glyph, red and slashed while every active mic is muted. Last segment, so
-    // it sits right next to the clock and gets its own click target (see `mic_rect` below).
-    if let Some(muted) = mic_muted {
+    // Volume and microphone: glyphs next to the clock with their own click targets.
+    if let Some(muted) = output_muted {
         if let Some(last) = segs.last_mut() {
             last.gap_after = g(12);
+        }
+        segs.push(seg(VOLUME_ITEM, VOLUME_GLYPH, true, if muted { red } else { fg }, 255, 0));
+    }
+    if let Some(muted) = mic_muted {
+        if let Some(last) = segs.last_mut() {
+            last.gap_after = if last.item == VOLUME_ITEM { g(8) } else { g(12) };
         }
         segs.push(seg(MIC_ITEM, MIC_GLYPH, true, if muted { red } else { fg }, 255, 0));
     }
@@ -281,18 +292,25 @@ pub unsafe fn draw(
                 }
                 y += line_h;
             }
-            let mic_segs: Vec<_> = segs.iter_mut().filter(|s| s.item == MIC_ITEM).collect();
-            if !mic_segs.is_empty() {
+            let ctrl_segs: Vec<_> = segs
+                .iter_mut()
+                .filter(|s| s.item == MIC_ITEM || s.item == VOLUME_ITEM)
+                .collect();
+            if !ctrl_segs.is_empty() {
                 if !items.is_empty() || sys.is_some() {
                     y += s(8);
                 }
-                let line_w: i32 = mic_segs.iter().map(|s| s.w).sum();
-                let line_h = mic_segs.iter().map(|s| s.h).max().unwrap_or(0);
+                let line_w: i32 = ctrl_segs
+                    .iter()
+                    .map(|s| s.w + s.gap_after)
+                    .sum::<i32>()
+                    .saturating_sub(ctrl_segs.last().map_or(0, |s| s.gap_after));
+                let line_h = ctrl_segs.iter().map(|s| s.h).max().unwrap_or(0);
                 let mut x = (width - line_w) / 2;
-                for seg in mic_segs {
+                for seg in ctrl_segs {
                     seg.x = x;
                     seg.y = y + (line_h - seg.h) / 2;
-                    x += seg.w;
+                    x += seg.w + seg.gap_after;
                 }
                 y += line_h;
             }
@@ -300,26 +318,37 @@ pub unsafe fn draw(
         }
     };
 
-    // Click target: the mic segment, stretched to the full taskbar thickness so a near miss
-    // still toggles the mic instead of opening the panel.
-    let mic_rect = {
-        let mut it = segs.iter().filter(|s| s.item == MIC_ITEM);
-        it.next().map(|first| {
-            let mut box_ = (first.x, first.y, first.x + first.w, first.y + first.h);
-            for seg in it {
-                box_.0 = box_.0.min(seg.x);
-                box_.1 = box_.1.min(seg.y);
-                box_.2 = box_.2.max(seg.x + seg.w);
-                box_.3 = box_.3.max(seg.y + seg.h);
-            }
-            let (x0, x1) = (box_.0 - s(4), box_.2 + s(4));
-            let (y0, y1) = (box_.1 - s(4), box_.3 + s(4));
-            match layout {
-                Layout::Row { height } => (x0, 0, x1 - x0, height),
-                Layout::Column { width } => (0, y0, width, y1 - y0),
+    // Click targets: each glyph, stretched to the full taskbar thickness in row mode.
+    let control_rect = |item: usize| -> Option<(i32, i32, i32, i32)> {
+        let mut it = segs.iter().filter(|s| s.item == item);
+        let first = it.next()?;
+        let mut box_ = (first.x, first.y, first.x + first.w, first.y + first.h);
+        for seg in it {
+            box_.0 = box_.0.min(seg.x);
+            box_.1 = box_.1.min(seg.y);
+            box_.2 = box_.2.max(seg.x + seg.w);
+            box_.3 = box_.3.max(seg.y + seg.h);
+        }
+        let (x0, x1) = (box_.0 - s(4), box_.2 + s(4));
+        let (y0, y1) = (box_.1 - s(4), box_.3 + s(4));
+        Some(match layout {
+            Layout::Row { height } => (x0, 0, x1 - x0, height),
+            Layout::Column { width } => {
+                let multiple = segs
+                    .iter()
+                    .filter(|s| s.item == MIC_ITEM || s.item == VOLUME_ITEM)
+                    .count()
+                    > 1;
+                if multiple {
+                    (x0, y0, x1 - x0, y1 - y0)
+                } else {
+                    (0, y0, width, y1 - y0)
+                }
             }
         })
     };
+    let mic_rect = control_rect(MIC_ITEM);
+    let volume_rect = control_rect(VOLUME_ITEM);
 
     // White-on-black text into a 32bpp DIB; coverage becomes alpha below.
     let mut bi: BITMAPINFO = zeroed();
@@ -338,7 +367,11 @@ pub unsafe fn draw(
         DeleteObject(text_font);
         DeleteObject(icon_font);
         DeleteDC(dc);
-        return Rendered { size: (width, height), mic: mic_rect };
+        return Rendered {
+            size: (width, height),
+            mic: mic_rect,
+            volume: volume_rect,
+        };
     }
     let old_bmp = SelectObject(dc, bmp);
     SetBkMode(dc, TRANSPARENT as _);
@@ -348,15 +381,17 @@ pub unsafe fn draw(
         TextOutW(dc, seg.x, seg.y, seg.text.as_ptr(), seg.text.len() as i32 - 1);
     }
     // Muted: slash the glyph itself, so the state reads at a glance without relying on colour.
-    if mic_muted == Some(true)
-        && let Some(seg) = segs.iter().find(|s| s.item == MIC_ITEM)
-    {
-        let pen = CreatePen(PS_SOLID, s(2).max(1), 0x00FF_FFFF);
-        let old_pen = SelectObject(dc, pen);
-        MoveToEx(dc, seg.x + s(1), seg.y + seg.h - s(1), null_mut());
-        let _ = LineTo(dc, seg.x + seg.w - s(1), seg.y + s(1));
-        SelectObject(dc, old_pen);
-        DeleteObject(pen);
+    for (item, muted) in [(VOLUME_ITEM, output_muted), (MIC_ITEM, mic_muted)] {
+        if muted == Some(true)
+            && let Some(seg) = segs.iter().find(|s| s.item == item)
+        {
+            let pen = CreatePen(PS_SOLID, s(2).max(1), 0x00FF_FFFF);
+            let old_pen = SelectObject(dc, pen);
+            MoveToEx(dc, seg.x + s(1), seg.y + seg.h - s(1), null_mut());
+            let _ = LineTo(dc, seg.x + seg.w - s(1), seg.y + s(1));
+            SelectObject(dc, old_pen);
+            DeleteObject(pen);
+        }
     }
     GdiFlush();
 
@@ -398,6 +433,7 @@ pub unsafe fn draw(
     Rendered {
         size: (width, height),
         mic: mic_rect,
+        volume: volume_rect,
     }
 }
 

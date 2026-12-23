@@ -1,9 +1,9 @@
-//! System-wide mute shortcut.
+//! System-wide mute shortcuts (microphone and audio output).
 //!
-//! A low-level keyboard hook watches the configured key (single key, optionally with modifiers)
-//! and toggles the Windows microphone. The key is *observed*, never consumed, so an app that
-//! binds the same key (Discord's `Break` by default) reacts at the same time. Clicking the
-//! widget's mic icon sends the same key, so both stay together.
+//! A low-level keyboard hook watches the configured keys (single key, optionally with modifiers)
+//! and toggles either the Windows microphone or the playback output. The key is *observed*,
+//! never consumed, so an app that binds the same key (Discord's `Break` by default) reacts at
+//! the same time. Clicking the widget's mic icon sends the same key, so both stay together.
 
 use std::mem::size_of;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -22,8 +22,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
-/// Posted to the controller window when the shortcut is pressed.
+/// Posted to the controller window when the microphone shortcut is pressed.
 pub const WM_APP_MUTE_KEY: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 5;
+/// Posted to the controller window when the audio-output shortcut is pressed.
+pub const WM_APP_AUDIO_MUTE_KEY: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 6;
 
 pub const MOD_CTRL: u32 = 1;
 pub const MOD_SHIFT: u32 = 2;
@@ -215,14 +217,22 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     {
         let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
         let injected = kb.flags & LLKHF_INJECTED != 0;
-        if !injected
-            && let Some((vk, mods)) = crate::settings::mute_shortcut()
-            && kb.vkCode == vk
-            && current_modifiers() == mods
-        {
+        if !injected {
             let controller = CONTROLLER.load(Ordering::Relaxed);
             if controller != 0 {
-                PostMessageW(controller as *mut _, WM_APP_MUTE_KEY, 0, 0);
+                let mods = current_modifiers();
+                if let Some((vk, want)) = crate::settings::mute_shortcut()
+                    && kb.vkCode == vk
+                    && mods == want
+                {
+                    PostMessageW(controller as *mut _, WM_APP_MUTE_KEY, 0, 0);
+                }
+                if let Some((vk, want)) = crate::settings::audio_mute_shortcut()
+                    && kb.vkCode == vk
+                    && mods == want
+                {
+                    PostMessageW(controller as *mut _, WM_APP_AUDIO_MUTE_KEY, 0, 0);
+                }
             }
         }
     }

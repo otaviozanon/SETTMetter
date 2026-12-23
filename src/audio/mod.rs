@@ -106,6 +106,9 @@ enum EngineMsg {
     ToggleActiveMicsMute {
         reply: mpsc::SyncSender<AppState>,
     },
+    ToggleActiveOutputsMute {
+        reply: mpsc::SyncSender<AppState>,
+    },
     DefaultChanged {
         flow: DeviceFlow,
         role: ERole,
@@ -215,6 +218,34 @@ impl AudioEngine {
         });
         if has_mic {
             crate::sound::play_mute_state(updated.are_active_mics_muted());
+        }
+        updated
+    }
+
+    pub fn toggle_active_outputs_mute(&self) -> AppState {
+        let updated = {
+            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+            if self
+                .tx
+                .send(EngineMsg::ToggleActiveOutputsMute { reply: reply_tx })
+                .is_ok()
+                && let Ok(updated) = reply_rx.recv()
+            {
+                updated
+            } else {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.toggle_active_outputs_mute();
+                let _ = store::save_state(&guard);
+                guard.clone()
+            }
+        };
+        let has_output = updated.devices.iter().any(|d| {
+            d.flow == DeviceFlow::Output
+                && (d.id == updated.roles.default_output_id
+                    || d.id == updated.roles.comms_output_id)
+        });
+        if has_output {
+            crate::sound::play_mute_state(updated.are_active_outputs_muted());
         }
         updated
     }
@@ -472,6 +503,10 @@ fn run_worker(
                 }
                 EngineMsg::ToggleActiveMicsMute { reply } => {
                     let updated = worker.handle_toggle_active_mics_mute();
+                    let _ = reply.send(updated);
+                }
+                EngineMsg::ToggleActiveOutputsMute { reply } => {
+                    let updated = worker.handle_toggle_active_outputs_mute();
                     let _ = reply.send(updated);
                 }
                 EngineMsg::DefaultChanged {
@@ -1640,16 +1675,36 @@ impl AudioWorker {
     }
 
     fn handle_toggle_active_mics_mute(&mut self) -> AppState {
-        let (target_muted, mic_ids, snapshot) = {
+        self.toggle_active_flow_mute(DeviceFlow::Input)
+    }
+
+    fn handle_toggle_active_outputs_mute(&mut self) -> AppState {
+        self.toggle_active_flow_mute(DeviceFlow::Output)
+    }
+
+    fn toggle_active_flow_mute(&mut self, flow: DeviceFlow) -> AppState {
+        let (target_muted, ids, snapshot) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let target_muted = guard.toggle_active_mics_mute();
+            let target_muted = if flow == DeviceFlow::Input {
+                guard.toggle_active_mics_mute()
+            } else {
+                guard.toggle_active_outputs_mute()
+            };
+            let (default_id, comms_id) = if flow == DeviceFlow::Input {
+                (
+                    guard.roles.default_input_id.as_str(),
+                    guard.roles.comms_input_id.as_str(),
+                )
+            } else {
+                (
+                    guard.roles.default_output_id.as_str(),
+                    guard.roles.comms_output_id.as_str(),
+                )
+            };
             let mut ids = Vec::new();
-            for candidate in [
-                guard.roles.default_input_id.as_str(),
-                guard.roles.comms_input_id.as_str(),
-            ] {
+            for candidate in [default_id, comms_id] {
                 if !candidate.is_empty()
-                    && guard.has_device_with_flow(DeviceFlow::Input, candidate)
+                    && guard.has_device_with_flow(flow, candidate)
                     && !ids.iter().any(|existing: &String| existing == candidate)
                 {
                     ids.push(candidate.to_string());
@@ -1660,7 +1715,7 @@ impl AudioWorker {
             (target_muted, ids, guard.clone())
         };
 
-        for id in mic_ids {
+        for id in ids {
             self.set_endpoint_mute(&id, target_muted);
         }
 

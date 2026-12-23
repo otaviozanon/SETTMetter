@@ -152,10 +152,13 @@ enum Id {
     Diagnostics,
     Probe,
     AudioMic,
+    AudioMuteOutput,
     MuteShortcut,
+    AudioMuteShortcut,
     MuteSound(u32),
     MuteVolume,
     ShowMic,
+    ShowVolume,
     AudioLock,
     AudioSeparate,
     AudioAutoEnh,
@@ -309,6 +312,13 @@ enum Row {
     Note(String),
 }
 
+/// Which system-wide shortcut the user is currently recording.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShortcutTarget {
+    Microphone,
+    Audio,
+}
+
 /// A laid-out row: the rectangles the paint and hit-test passes need.
 enum RowLayout {
     /// Background card grouping the rows of one section; painted before its rows.
@@ -414,8 +424,8 @@ struct Data {
     power_btn: RectPx,
     /// Power button armed by the first click; the next one exits.
     quit_armed: bool,
-    /// Waiting for the next key press to become the mute shortcut.
-    capturing_shortcut: bool,
+    /// Shortcut currently being recorded; key presses bind it.
+    capturing_shortcut: Option<ShortcutTarget>,
     rows: Vec<RowLayout>,
     hover: Option<Id>,
     hover_tab: Option<Page>,
@@ -552,6 +562,14 @@ pub(super) fn open_audio() {
     open_at(Some(Page::AudioGeneral));
 }
 
+pub(super) fn open_audio_input() {
+    open_at(Some(Page::AudioInput));
+}
+
+pub(super) fn open_audio_output() {
+    open_at(Some(Page::AudioOutput));
+}
+
 fn open_at(page: Option<Page>) {
     // Keep `App` unborrowed across the Win32 calls below: focusing a window dispatches messages
     // that come back into the widget procs, which borrow it again.
@@ -636,7 +654,7 @@ fn create(initial_page: Page) -> Option<SettingsWindow> {
         group_labels: Vec::new(),
         power_btn: RectPx::default(),
         quit_armed: false,
-        capturing_shortcut: false,
+        capturing_shortcut: None,
         rows: Vec::new(),
         hover: None,
         hover_tab: None,
@@ -1498,7 +1516,7 @@ fn layout_plain(
 
 // ---------------------------------------------------------------- rows
 
-fn page_rows(page: Page, capturing_shortcut: bool) -> Vec<Row> {
+fn page_rows(page: Page, capturing_shortcut: Option<ShortcutTarget>) -> Vec<Row> {
     match page {
         Page::Sensors => sensors_page(),
         Page::Display => display_page(),
@@ -1841,7 +1859,31 @@ fn audio_state() -> Option<AppState> {
     crate::audio::engine().map(|engine| engine.snapshot())
 }
 
-fn audio_general_page(capturing_shortcut: bool) -> Vec<Row> {
+fn shortcut_row(
+    id: Id,
+    label: &str,
+    shortcut: Option<(u32, u32)>,
+    capturing: bool,
+) -> Row {
+    let parts = crate::hotkey::shortcut_parts(shortcut);
+    let (keys, active, hint) = if capturing {
+        (vec!["Press a key...".to_string()], true, "Esc removes")
+    } else if parts.is_empty() {
+        (vec!["Not set".to_string()], false, "Click to set")
+    } else {
+        (parts, true, "Click to change")
+    };
+    Row::Shortcut {
+        id,
+        label: label.to_string(),
+        hint: hint.to_string(),
+        keys,
+        active,
+        capturing,
+    }
+}
+
+fn audio_general_page(capturing_shortcut: Option<ShortcutTarget>) -> Vec<Row> {
     let state = audio_state();
     let mut rows = vec![Row::Section("MICROPHONE".to_string())];
     if let Some(state) = &state {
@@ -1863,26 +1905,45 @@ fn audio_general_page(capturing_shortcut: bool) -> Vec<Row> {
         checked: settings::show_mic(),
         enabled: true,
     });
-    let shortcut = settings::mute_shortcut();
-    let parts = crate::hotkey::shortcut_parts(shortcut);
-    let (keys, active, hint) = if capturing_shortcut {
-        (vec!["Press a key...".to_string()], true, "Esc removes")
-    } else if parts.is_empty() {
-        (vec!["Not set".to_string()], false, "Click to set")
+    rows.push(Row::Section("PLAYBACK".to_string()));
+    if let Some(state) = &state {
+        let output = state.device(&state.roles.default_output_id);
+        rows.push(Row::Toggle {
+            id: Id::AudioMuteOutput,
+            label: "Mute audio".to_string(),
+            value: output.map(|d| d.name.clone()),
+            checked: state.are_active_outputs_muted(),
+            enabled: output.is_some(),
+        });
     } else {
-        (parts, true, "Click to change")
-    };
-    rows.push(Row::Shortcut {
-        id: Id::MuteShortcut,
-        label: "MUTE SHORTCUT".to_string(),
-        hint: hint.to_string(),
-        keys,
-        active,
-        capturing: capturing_shortcut,
+        rows.push(Row::Note("The audio engine is not running.".to_string()));
+    }
+    rows.push(Row::Toggle {
+        id: Id::ShowVolume,
+        label: "Show volume in the widget".to_string(),
+        value: None,
+        checked: settings::show_volume(),
+        enabled: true,
     });
+    rows.push(Row::Section("SHORTCUTS".to_string()));
+    rows.push(shortcut_row(
+        Id::MuteShortcut,
+        "Mute microphone shortcut",
+        settings::mute_shortcut(),
+        capturing_shortcut == Some(ShortcutTarget::Microphone),
+    ));
     rows.push(Row::Note(
         "System-wide. The same key as Discord's mute toggles both; clicking the mic sends it too."
             .to_string(),
+    ));
+    rows.push(shortcut_row(
+        Id::AudioMuteShortcut,
+        "Mute audio shortcut",
+        settings::audio_mute_shortcut(),
+        capturing_shortcut == Some(ShortcutTarget::Audio),
+    ));
+    rows.push(Row::Note(
+        "Toggles mute on the active default and communications outputs.".to_string(),
     ));
     rows.push(Row::Section("MUTE SOUND".to_string()));
     rows.push(Row::Pill {
@@ -2312,8 +2373,21 @@ fn activate(data: &mut Data, id: Id) -> bool {
             settings::set_show_mic(!settings::show_mic());
             unsafe { redraw() };
         }
+        Id::ShowVolume => {
+            settings::set_show_volume(!settings::show_volume());
+            unsafe { redraw() };
+        }
         Id::MuteShortcut => {
-            data.capturing_shortcut = true;
+            data.capturing_shortcut = Some(ShortcutTarget::Microphone);
+        }
+        Id::AudioMuteShortcut => {
+            data.capturing_shortcut = Some(ShortcutTarget::Audio);
+        }
+        Id::AudioMuteOutput => {
+            if let Some(engine) = crate::audio::engine() {
+                engine.toggle_active_outputs_mute();
+            }
+            unsafe { redraw() };
         }
         Id::MuteSound(sound) => {
             settings::set_mute_sound(sound);
@@ -3896,17 +3970,32 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let vk = wp.0 as u16;
             if !ptr.is_null() {
                 let data = unsafe { &mut *ptr };
-                if data.capturing_shortcut {
+                if let Some(target) = data.capturing_shortcut {
                     if vk == VK_ESCAPE.0 {
                         // Esc removes the binding instead of closing the window.
-                        settings::set_mute_shortcut(None);
+                        match target {
+                            ShortcutTarget::Microphone => settings::set_mute_shortcut(None),
+                            ShortcutTarget::Audio => settings::set_audio_mute_shortcut(None),
+                        }
+                        data.capturing_shortcut = None;
                         crate::hotkey::uninstall();
-                        data.capturing_shortcut = false;
+                        if settings::mute_shortcut().is_some()
+                            || settings::audio_mute_shortcut().is_some()
+                        {
+                            crate::hotkey::install(data.controller);
+                        }
                     } else if !crate::hotkey::is_modifier(vk) {
                         let mods = crate::hotkey::current_modifiers();
-                        settings::set_mute_shortcut(Some((vk as u32, mods)));
+                        match target {
+                            ShortcutTarget::Microphone => {
+                                settings::set_mute_shortcut(Some((vk as u32, mods)))
+                            }
+                            ShortcutTarget::Audio => {
+                                settings::set_audio_mute_shortcut(Some((vk as u32, mods)))
+                            }
+                        }
+                        data.capturing_shortcut = None;
                         crate::hotkey::install(data.controller);
-                        data.capturing_shortcut = false;
                     }
                     data.relayout();
                     unsafe {

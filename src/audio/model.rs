@@ -492,6 +492,30 @@ impl AppState {
         target_muted
     }
 
+    pub fn are_active_outputs_muted(&self) -> bool {
+        let mut active = self.devices.iter().filter(|d| {
+            d.flow == DeviceFlow::Output
+                && (d.id == self.roles.default_output_id || d.id == self.roles.comms_output_id)
+        });
+        let Some(first) = active.next() else {
+            return false;
+        };
+        first.muted && active.all(|d| d.muted)
+    }
+
+    pub fn toggle_active_outputs_mute(&mut self) -> bool {
+        let target_muted = !self.are_active_outputs_muted();
+        for device in &mut self.devices {
+            if device.flow == DeviceFlow::Output
+                && (device.id == self.roles.default_output_id
+                    || device.id == self.roles.comms_output_id)
+            {
+                device.muted = target_muted;
+            }
+        }
+        target_muted
+    }
+
     pub fn toggle_device_pin(&mut self, device_id: &str) {
         if let Some(device) = self.device_mut(device_id) {
             device.pinned = !device.pinned;
@@ -1062,6 +1086,31 @@ mod tests {
 
     fn ids(state: &AppState) -> Vec<&str> {
         state.devices.iter().map(|d| d.id.as_str()).collect()
+    }
+
+    #[test]
+    fn toggles_active_outputs_mute() {
+        let mut state = AppState {
+            devices: vec![
+                device("out1", DeviceFlow::Output),
+                device("out2", DeviceFlow::Output),
+                device("in1", DeviceFlow::Input),
+            ],
+            roles: RoleAssignments {
+                default_output_id: "out1".to_string(),
+                comms_output_id: "out2".to_string(),
+                default_input_id: "in1".to_string(),
+                comms_input_id: String::new(),
+            },
+            ..AppState::default()
+        };
+        assert!(!state.are_active_outputs_muted());
+        assert!(state.toggle_active_outputs_mute());
+        assert!(state.device("out1").unwrap().muted);
+        assert!(state.device("out2").unwrap().muted);
+        assert!(!state.device("in1").unwrap().muted);
+        assert!(!state.toggle_active_outputs_mute());
+        assert!(!state.device("out1").unwrap().muted);
     }
 
     #[test]

@@ -26,12 +26,12 @@ The only outbound network request is the update check against GitHub Releases.
 - **Alerts** — CPU/GPU temperature thresholds with hysteresis, and a low-battery notification when a device drops to 15%.
 - **History** — a popup graph showing the last ~5 minutes of CPU/RAM/GPU usage.
 - **Audio** — control audio from the same main window under five dedicated pages:
-  - **Audio General** — mute the microphone, show it in the widget, configure the global mute shortcut, mute sound and volume.
+  - **Audio General** — mute microphone and output, show their icons in the widget, configure separate mute shortcuts, mute sound and volume.
   - **Audio Output** — per-device default, communications, volume, mute, enhancements, disable and pin controls.
   - **Audio Input** — the same controls plus _Listen to this device_ and listen target selection.
   - **Audio Profile** — save, load and delete audio profiles.
   - **Audio Settings** — lock default devices, separate Communications, automatic enhancement/unused-device disabling and audio service tools.
-- **Microphone indicator** — a mic glyph at the end of the widget turns red and slashed while active microphones are muted. Left-click toggles mute; right-click opens the main window directly on **Audio General**. A system-wide shortcut (default `Break`) toggles mute with synthesized or spoken cues; when an app uses the same keybind, both follow the same click.
+- **Microphone and volume indicators** — volume and mic glyphs sit at the end of the widget and turn red/slashed while the active outputs or microphones are muted. Left-click toggles mute; right-click opens the main window directly on **Audio Output** or **Audio Input**. Each icon can be hidden in **Audio General**, which also has separate **Mute microphone shortcut** (default `Break`) and **Mute audio shortcut** bindings; the mute sound cue uses synthesized or spoken feedback.
 - **Game overlay** — shows battery levels over full-screen games or always on top, in a corner or dragged anywhere, with size, opacity, hide-from-capture, device names and low-battery-only options.
 - **Native window** — the settings window uses a standard Windows frame (move, resize, minimize, maximize, close), a dark/light title bar matching the app theme, and the app icon in the title bar and taskbar.
 - **SETTPixel-style layout** — grouped sidebar (System, Audio, App), cards, switches, segmented pills and sliders with an orange accent matching the app icon. Changes apply immediately.
@@ -51,7 +51,7 @@ Requires Windows 11 x64. Administrator rights are required because the manifest 
 
 ## Usage
 
-Right-click the widget (or the fallback tray icon) to open the main window. Right-click the microphone glyph to open it directly on **Audio General**.
+Right-click the widget (or the fallback tray icon) to open the main window. Right-click the volume glyph for **Audio Output** or the microphone glyph for **Audio Input**.
 
 | Page               | What it controls                                                                                                                                 |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -59,7 +59,7 @@ Right-click the widget (or the fallback tray icon) to open the main window. Righ
 | **Display**        | Taskbar icons, refresh rate, target monitor, manual offset, spacing and text scale.                                                              |
 | **Alerts**         | Low-battery notifications and CPU/GPU temperature thresholds.                                                                                    |
 | **Devices**        | Every detected device and its reading; uncheck to hide it from the taskbar.                                                                      |
-| **Audio General**  | Microphone mute, widget mic visibility, mute shortcut, mute sound and volume.                                                                    |
+| **Audio General**  | Microphone/output mute, widget icon visibility, separate mute shortcuts, mute sound and volume.                                                |
 | **Audio Output**   | Playback devices: Default, Communications, volume, mute, enhancements, disable, pin.                                                             |
 | **Audio Input**    | Recording devices with the same controls plus listen routing.                                                                                    |
 | **Audio Profile**  | Save, apply and delete audio profiles.                                                                                                           |
@@ -69,9 +69,10 @@ Right-click the widget (or the fallback tray icon) to open the main window. Righ
 
 **Mouse controls**
 
-- Left-click the mic glyph: toggle microphone mute.
+- Left-click the volume glyph: toggle mute on the active outputs; right-click: open **Audio Output**.
+- Left-click the mic glyph: toggle microphone mute; right-click: open **Audio Input**.
 - Left-click elsewhere on the widget: no action.
-- Right-click the mic glyph: open the main window on **Audio General**.
+- Right-click the mic glyph: open the main window on **Audio Input**.
 - Right-click elsewhere on the widget: open the main window on the last page.
 - Hover the widget: full device names and status, top CPU/RAM/GPU processes and current audio defaults.
 
