@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::time::Duration;
 
-const VIDS: [u16; 2] = [0x3837, 0x5253];
+const VIDS: [u16; 3] = [0x3837, 0x5253, 0x41E4];
 const USAGE_PAGES: [u16; 2] = [0xFF01, 0xFF0B];
 const REPORT_ID: u8 = 0x11;
 const COMMAND: u8 = 0x06;
@@ -32,6 +32,7 @@ const USB_PIDS: &[u16] = &[
     0x1000, 0x1001, 0x1009, 0x100A, 0x100B, 0x100C, 0x1020, 0x1021, // receivers
     16, 17, 32, 48, 49, 112, 161, 176, 177, 192, 4353, 16400, 16401, 16405, 16406, 16408, 16409, 16417, 16419,
     16656, 16720, // wired, same as the model ids below
+    0x1101, 0x1102, // A5 V2 Ultra on its USB cable
 ];
 
 /// Model ids (from the reply) and names, from MCHOSE's model table.
@@ -141,29 +142,31 @@ fn model_name(model: u16) -> String {
 }
 
 fn query(dev: &HidDevice, len: usize) -> hidapi::HidResult<Option<Status>> {
-    let mut req = vec![0xFF; len];
-    req[0] = REPORT_ID;
-    req[1] = !COMMAND;
     let mut last_err = None;
-    for _ in 0..ATTEMPTS {
-        if let Err(e) = dev.send_feature_report(&req) {
-            last_err = Some(e);
-            std::thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        let mut buf = vec![0u8; len];
-        buf[0] = REPORT_ID;
-        match dev.get_feature_report(&mut buf) {
-            Ok(n) => {
-                if let Some(s) = parse(&buf[..n.min(len)]) {
-                    return Ok(Some(s));
-                }
-                last_err = None;
+    for report in [0x11u8, 0x12] {
+        let mut req = vec![0xFF; len];
+        req[0] = report;
+        req[1] = !COMMAND;
+        for _ in 0..ATTEMPTS {
+            if let Err(e) = dev.send_feature_report(&req) {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
             }
-            Err(e) => last_err = Some(e),
+            std::thread::sleep(Duration::from_millis(100));
+            let mut buf = vec![0u8; len];
+            buf[0] = report;
+            match dev.get_feature_report(&mut buf) {
+                Ok(n) => {
+                    if let Some(s) = parse(&buf[..n.min(len)]) {
+                        return Ok(Some(s));
+                    }
+                    last_err = None;
+                }
+                Err(e) => last_err = Some(e),
+            }
+            std::thread::sleep(Duration::from_millis(120));
         }
-        std::thread::sleep(Duration::from_millis(120));
     }
     match last_err {
         Some(e) => Err(e),
@@ -181,7 +184,7 @@ struct Status {
 }
 
 fn parse(raw: &[u8]) -> Option<Status> {
-    if raw.len() < 13 || raw[0] != REPORT_ID || raw[1] != !COMMAND {
+    if raw.len() < 13 || !matches!(raw[0], 0x11 | 0x12) || raw[1] != !COMMAND {
         return None;
     }
     let d: Vec<u8> = raw[2..].iter().map(|b| !b).collect();

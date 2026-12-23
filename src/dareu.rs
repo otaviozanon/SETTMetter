@@ -309,20 +309,48 @@ fn parse_a950(r: &[u8]) -> Option<(u8, bool, u16)> {
     Some((r[6], r[7] != 0, u16::from_be_bytes([r[8], r[9]])))
 }
 
-// --- EM901X / Sharkoon Skiller SGM50W -------------------------------------------------------
+// --- EM901X / Sharkoon Skiller SGM50W / Compx 17-byte receivers ------------------------------
+
+/// (vid, pid, name, cable, any interface, reject levels <= 10 because Areson's own mice report tenths)
+const COMPX: &[(u16, u16, &str, bool, bool, bool)] = &[
+    (0x260D, 0x1090, "DAREU EM901X", true, false, false),
+    (0x260D, 0x1074, "DAREU EM901X", false, false, false),
+    (0x260D, 0x1125, "Sharkoon Skiller SGM50W", false, false, false),
+    (0x14A5, 0xC009, "iRocks M31R", false, true, false),
+    (0x047D, 0x80D6, "Kensington SlimBlade Pro", false, false, false),
+    (0x3299, 0x006A, "Endorfy Lix Plus", false, false, false),
+    (0x3299, 0x006C, "Endorfy LIX Plus Onix", false, false, false),
+    (0x3299, 0x006E, "Endorfy 2.4G receiver", false, false, false),
+    (0x260D, 0x1062, "DAREU 260D receiver", false, false, false),
+    (0x260D, 0x1079, "DAREU 260D receiver", false, false, false),
+    (0x260D, 0x2017, "DAREU 260D receiver", false, true, false),
+    // Device requests with the same two 17-byte collections, hardware untested.
+    (0x260D, 0x1026, "DAREU 260D receiver", false, false, false),
+    (0x260D, 0x2013, "DAREU EH755", false, true, false),
+    (0x3299, 0x0074, "Endorfy 2.4G receiver", false, false, false),
+    (0x3299, 0x5406, "SPC Gear LIX Plus Wireless", false, false, false),
+    (0x33E4, 0x00AA, "G-Wolves Hati S", false, false, false),
+    (0x33E4, 0x001A, "G-Wolves HSK Plus ACE", false, false, false),
+    (0x292B, 0xF112, "Studio Pro WHG03P", false, true, false),
+    (0x3554, 0xFD01, "Lenovo Legion R360", false, true, false),
+    (0x3554, 0xFD13, "Carbon Wireless", false, true, false),
+    (0x25A7, 0xFA92, "Xtrfy MZ1 Wireless", false, false, true),
+    (0x25A7, 0xFA93, "2.4 GHz wireless mouse", false, false, true),
+];
 
 fn em901x(api: &HidApi, out: &mut Vec<Observation>, claimed: &mut HashSet<(u16, u16)>) {
     let mut cable_read = false;
-    for pid in [0x1090u16, 0x1074, 0x1125] {
-        if claimed.contains(&(VID, pid)) || (cable_read && pid == 0x1074) {
+    for &(vid, pid, name, cable, any_interface, tens_possible) in COMPX {
+        let _ = cable;
+        if claimed.contains(&(vid, pid)) || (cable_read && pid == 0x1074) {
             continue;
         }
         let inputs: Vec<_> = api
             .device_list()
             .filter(|d| {
-                d.vendor_id() == VID
+                d.vendor_id() == vid
                     && d.product_id() == pid
-                    && d.interface_number() == 1
+                    && (any_interface || d.interface_number() == 1)
                     && d.usage_page() == 0xFF01
                     && d.usage() == 0
             })
@@ -330,9 +358,9 @@ fn em901x(api: &HidApi, out: &mut Vec<Observation>, claimed: &mut HashSet<(u16, 
         let features: Vec<_> = api
             .device_list()
             .filter(|d| {
-                d.vendor_id() == VID
+                d.vendor_id() == vid
                     && d.product_id() == pid
-                    && d.interface_number() == 1
+                    && (any_interface || d.interface_number() == 1)
                     && d.usage_page() == 0xFF02
                     && d.usage() == 2
             })
@@ -350,7 +378,7 @@ fn em901x(api: &HidApi, out: &mut Vec<Observation>, claimed: &mut HashSet<(u16, 
             continue;
         }
 
-        let key = format!("dareu:260d:{pid:04x}");
+        let key = format!("dareu:{vid:04x}:{pid:04x}");
         let mut req = [0u8; LEN];
         req[0] = REPORT_ID;
         req[1] = GET_POWER;
@@ -371,6 +399,9 @@ fn em901x(api: &HidApi, out: &mut Vec<Observation>, claimed: &mut HashSet<(u16, 
                 Ok(0) => {}
                 Ok(n) => {
                     if let Some((percent, charging)) = parse_em901x(&buf[..n]) {
+                        if tens_possible && percent <= 10 {
+                            break;
+                        }
                         diag::event(&key, format!("battery via feature 08 (level {percent})"));
                         state = State::Battery { percent, charging };
                         answered = true;
@@ -384,11 +415,10 @@ fn em901x(api: &HidApi, out: &mut Vec<Observation>, claimed: &mut HashSet<(u16, 
             }
         }
         if answered {
-            cable_read = pid != 0x1125;
+            cable_read = vid == 0x260D && pid != 0x1125 && pid != 0x1026 && pid != 0x2013;
         } else {
             diag::event(&key, "no reply (mouse asleep or off)");
         }
-        let name = if pid == 0x1125 { "Sharkoon Skiller SGM50W" } else { "DAREU EM901X" };
         out.push(Observation { id: key, name: Some(name.into()), kind: Some(Kind::Mouse), state });
     }
 }

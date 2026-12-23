@@ -24,31 +24,49 @@ use hidapi::{HidApi, HidDevice};
 use std::collections::HashSet;
 use std::time::Duration;
 
-const VID: u16 = 0x372E;
+const VIDS: &[u16] = &[0x372E, 0x374A, 0x41E4, 0x331A];
 const REPORT_ID: u8 = 0x03;
 const LEN: usize = 64;
 const LINK: (u8, u8) = (0x47, 0x00);
 const BATTERY: (u8, u8) = (0x4F, 0x81);
 
 struct Model {
+    vid: u16,
     pid: u16,
     name: &'static str,
     /// Ask 47 00 first: these receivers report whether the mouse is linked.
     link_check: bool,
     rk: bool,
+    /// Unproven: try both protocol variants, list only after a valid reply.
+    either: bool,
 }
 
 const MODELS: &[Model] = &[
-    Model { pid: 0x1026, name: "EWEADN wireless mouse", link_check: true, rk: false },
-    Model { pid: 0x1033, name: "EWEADN wireless mouse", link_check: true, rk: false },
-    Model { pid: 0x103D, name: "EWEADN wireless mouse", link_check: true, rk: false },
-    Model { pid: 0x1055, name: "EWEADN wireless mouse", link_check: true, rk: false },
-    Model { pid: 0x1027, name: "EWEADN S9 Ultra", link_check: false, rk: false },
-    Model { pid: 0x1029, name: "EWEADN S9 Pro", link_check: false, rk: false },
-    Model { pid: 0x105E, name: "EWEADN S9 Max", link_check: false, rk: false },
-    Model { pid: 0x108D, name: "EWEADN S9 Ultra+", link_check: false, rk: false },
-    Model { pid: 0x1019, name: "RK M3", link_check: false, rk: true },
-    Model { pid: 0x102A, name: "RK M3", link_check: false, rk: true },
+    Model { vid: 0x372E, pid: 0x1026, name: "EWEADN wireless mouse", link_check: true, rk: false, either: false },
+    Model { vid: 0x372E, pid: 0x1033, name: "EWEADN wireless mouse", link_check: true, rk: false, either: false },
+    Model { vid: 0x372E, pid: 0x103D, name: "EWEADN wireless mouse", link_check: true, rk: false, either: false },
+    Model { vid: 0x372E, pid: 0x1055, name: "EWEADN wireless mouse", link_check: true, rk: false, either: false },
+    Model { vid: 0x372E, pid: 0x1027, name: "EWEADN S9 Ultra", link_check: false, rk: false, either: false },
+    Model { vid: 0x372E, pid: 0x1029, name: "EWEADN S9 Pro", link_check: false, rk: false, either: false },
+    Model { vid: 0x372E, pid: 0x105E, name: "EWEADN S9 Max", link_check: false, rk: false, either: false },
+    Model { vid: 0x372E, pid: 0x108D, name: "EWEADN S9 Ultra+", link_check: false, rk: false, either: false },
+    Model { vid: 0x372E, pid: 0x1019, name: "RK M3", link_check: false, rk: true, either: false },
+    Model { vid: 0x372E, pid: 0x102A, name: "RK M3", link_check: false, rk: true, either: false },
+    // Device requests, untested: these speak one of the two variants.
+    Model { vid: 0x372E, pid: 0x103F, name: "RK MG5", link_check: false, rk: true, either: true },
+    Model { vid: 0x372E, pid: 0x106E, name: "EWEADN S7 Ultra", link_check: false, rk: false, either: true },
+    Model { vid: 0x372E, pid: 0x10C5, name: "PIAO 88 Pro", link_check: false, rk: false, either: true },
+    Model { vid: 0x372E, pid: 0x101C, name: "ML9 MINI 8K", link_check: false, rk: true, either: true },
+    Model { vid: 0x374A, pid: 0xA302, name: "Valkyrie M1 Pro", link_check: false, rk: false, either: true },
+    Model { vid: 0x374A, pid: 0xA305, name: "Valkyrie M2", link_check: false, rk: false, either: true },
+    Model { vid: 0x374A, pid: 0xA307, name: "Valkyrie M2 Pro", link_check: false, rk: false, either: true },
+    Model { vid: 0x374A, pid: 0xA308, name: "Valkyrie M2 Pro", link_check: false, rk: false, either: true },
+    Model { vid: 0x374A, pid: 0xA312, name: "Valkyrie M3", link_check: false, rk: false, either: true },
+    Model { vid: 0x374A, pid: 0xA313, name: "Valkyrie M3", link_check: false, rk: false, either: true },
+    Model { vid: 0x374A, pid: 0xA315, name: "Valkyrie M3 Pro", link_check: false, rk: false, either: true },
+    Model { vid: 0x374A, pid: 0xA316, name: "Valkyrie M3 Pro", link_check: false, rk: false, either: true },
+    Model { vid: 0x41E4, pid: 0x1001, name: "MCHOSE G7 Max", link_check: false, rk: false, either: true },
+    Model { vid: 0x331A, pid: 0x503F, name: "Zircon 880 Pro", link_check: false, rk: false, either: true },
 ];
 
 #[derive(Default)]
@@ -60,11 +78,19 @@ impl Eweadn {
     pub fn scan(&mut self, api: &HidApi) -> Vec<Observation> {
         let mut out = Vec::new();
         for model in MODELS {
-            // RK's M3 keeps its own source prefix; EWEADN's ids are the USB product ids.
-            let key = if model.rk { format!("rk:{:04x}", model.pid) } else { format!("eweadn:{:04x}", model.pid) };
+            if !VIDS.contains(&model.vid) {
+                continue;
+            }
+            let key = if model.either {
+                format!("beiying:{:04x}:{:04x}", model.vid, model.pid)
+            } else if model.rk {
+                format!("rk:{:04x}", model.pid)
+            } else {
+                format!("eweadn:{:04x}", model.pid)
+            };
             let before = out.len();
             for info in api.device_list().filter(|d| {
-                d.vendor_id() == VID
+                d.vendor_id() == model.vid
                     && d.product_id() == model.pid
                     && d.usage_page() == 0xFF00
                     && d.usage() == 0x0001
@@ -81,10 +107,15 @@ impl Eweadn {
                         break;
                     }
                 }
-                let Some(data) = query(&dev, model.rk, BATTERY.0, BATTERY.1) else { continue };
+                let data = if model.either {
+                    query_either(&dev)
+                } else {
+                    query(&dev, model.rk, BATTERY.0, BATTERY.1)
+                };
+                let Some(data) = data else { continue };
                 let Some(&raw) = data.first() else { continue };
                 let (level, charging) = level_raw(raw);
-                if level > 100 {
+                if level > 100 || (model.either && level == 0) {
                     continue;
                 }
                 diag::event(&key, format!("battery via 4F 81 (0x{raw:02X})"));
@@ -98,6 +129,21 @@ impl Eweadn {
         }
         out
     }
+}
+
+/// An unproven id: the table's variant first, then the other one; a plausible level is required.
+fn query_either(dev: &HidDevice) -> Option<Vec<u8>> {
+    for rk in [true, false] {
+        if let Some(data) = query(dev, rk, BATTERY.0, BATTERY.1) {
+            if let Some(&raw) = data.first() {
+                let level = raw & 0x7F;
+                if (1..=100).contains(&level) {
+                    return Some(data);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn observation(key: &str, name: &str, state: State) -> Observation {

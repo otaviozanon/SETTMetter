@@ -41,9 +41,6 @@ const INCOTT_MAX_REPORTS: usize = 64;
 const WRAITH_STANDARD: u8 = 18;
 const WRAITH_FREESTYLE: u8 = 20;
 
-const DELUX_VID: u16 = 0x248A;
-const DELUX_CABLE: u16 = 0x5B2E;
-const DELUX_RECEIVER: u16 = 0x5B2F;
 const DELUX_REPORT: u8 = 0x0C;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -84,7 +81,7 @@ pub struct MiscMiceExtra {
     incott_receiver: Receiver,
     incott_seen: HashSet<u16>,
     delux_seq: u8,
-    delux_seen: bool,
+    delux_seen: HashSet<String>,
 }
 
 impl MiscMiceExtra {
@@ -294,14 +291,26 @@ impl MiscMiceExtra {
             .collect()
     }
 
-    // --- Delux M800 Pro / Ninjutso Sora ------------------------------------------------------
+    // --- Delux M800 Pro / Ninjutso Sora / more FF00:0001 33-byte mice -------------------------
 
     fn delux_m800(&mut self, api: &HidApi, out: &mut Vec<Observation>) {
-        let mut answered = false;
-        for pid in [DELUX_CABLE, DELUX_RECEIVER] {
-            let receiver = pid == DELUX_RECEIVER;
+        const LINKS: &[(u16, u16, bool, &str, &str, u16)] = &[
+            (0x248A, 0x5B2E, false, "delux:m800", "Delux M800 Pro", 0x5B2F),
+            (0x248A, 0x5B2F, true, "delux:m800", "Delux M800 Pro", 0),
+            (0x248D, 0x5B5E, false, "aula:sc580se", "AULA SC580 SE", 0x5B5F),
+            (0x248D, 0x5B5F, true, "aula:sc580se", "AULA SC580 SE", 0),
+            (0x17EF, 0x61AF, true, "legion:m6x", "Lenovo Legion M6X", 0),
+            (0x17EF, 0x61B7, true, "legion:m6xpro", "Lenovo Legion M6X Pro", 0),
+            (0x088D, 0x052E, false, "fuhlen:052f", "Fuhlen wireless mouse", 0x052F),
+            (0x088D, 0x052F, true, "fuhlen:052f", "Fuhlen wireless mouse", 0),
+        ];
+        for &(vid, pid, receiver, key, link_name, _receiver_pid) in LINKS {
+            if out.iter().any(|o: &Observation| o.id == key) {
+                continue; // cable and receiver share one entry; the cable answered first
+            }
+            let mut answered = false;
             for info in api.device_list().filter(|d| {
-                d.vendor_id() == DELUX_VID && d.product_id() == pid && d.usage_page() == 0xFF00 && d.usage() == 0x0001
+                d.vendor_id() == vid && d.product_id() == pid && d.usage_page() == 0xFF00 && d.usage() == 0x0001
             }) {
                 let Ok(dev) = api.open_path(info.path()) else { continue };
                 let Some(desc) = probe::descriptor(&dev) else { continue };
@@ -329,28 +338,26 @@ impl MiscMiceExtra {
                     State::Unreachable
                 };
                 let product = info.product_string().unwrap_or("").to_ascii_lowercase();
-                let name = if product.contains("sora") { "Ninjutso Sora" } else { "Delux M800 Pro" };
-                self.delux_seen = true;
+                let name = if product.contains("sora") { "Ninjutso Sora" } else { link_name };
+                self.delux_seen.insert(key.to_string());
                 answered = true;
+                diag::event(key, format!("battery via FF00:0001 0C ({percent}%)"));
                 out.push(Observation {
-                    id: "delux:m800".into(),
+                    id: key.into(),
                     name: Some(name.into()),
                     kind: Some(Kind::Mouse),
                     state,
                 });
                 break;
             }
-            if answered {
-                break; // one entry: the cable is preferred, as upstream claims the receiver's product
+            if !answered && self.delux_seen.contains(key) {
+                out.push(Observation {
+                    id: key.into(),
+                    name: Some(link_name.into()),
+                    kind: Some(Kind::Mouse),
+                    state: State::Unreachable,
+                });
             }
-        }
-        if self.delux_seen && !answered {
-            out.push(Observation {
-                id: "delux:m800".into(),
-                name: None,
-                kind: Some(Kind::Mouse),
-                state: State::Unreachable,
-            });
         }
     }
 }

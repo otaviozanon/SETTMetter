@@ -24,8 +24,10 @@ use hidapi::{HidApi, HidDevice, HidResult};
 use std::time::{Duration, Instant};
 
 const VID: u16 = 0x413C;
-const PID: u16 = 0xA515;
-const KEY: &str = "alienware:a515";
+const MODELS: &[(u16, &str)] = &[
+    (0xA515, "Alienware AW920H"),
+    (0xA529, "Alienware Pro Wireless Headset"),
+];
 const REQUEST_ID: u8 = 0x06;
 const REPLY_ID: u8 = 0x07;
 const CMD0: u8 = 0xC0;
@@ -37,51 +39,56 @@ const TOTAL_WAIT: Duration = Duration::from_millis(600);
 #[derive(Default)]
 pub struct Alienware {
     /// Whether the headset ever answered; until then a silent dongle isn't listed.
-    seen: bool,
+    seen: std::collections::HashSet<String>,
 }
 
 impl Alienware {
     pub fn scan(&mut self, api: &HidApi) -> Vec<Observation> {
-        let infos: Vec<_> = api
-            .device_list()
-            .filter(|d| {
-                d.vendor_id() == VID
-                    && d.product_id() == PID
-                    && d.interface_number() == 5
-                    && d.usage_page() == 0xFF13
-                    && d.usage() == 0x0001
-            })
-            .collect();
-        if infos.is_empty() {
-            return Vec::new();
-        }
-
-        let mut state = None;
-        for info in infos {
-            let Ok(dev) = api.open_path(info.path()) else { continue };
-            let Some(desc) = probe::descriptor(&dev) else { continue };
-            if probe::output_len(&desc, REQUEST_ID) != Some(62) || probe::input_len(&desc, REPLY_ID) != Some(62) {
+        let mut out = Vec::new();
+        for &(pid, name) in MODELS {
+            let key = format!("alienware:{pid:04x}");
+            let infos: Vec<_> = api
+                .device_list()
+                .filter(|d| {
+                    d.vendor_id() == VID
+                        && d.product_id() == pid
+                        && d.interface_number() == 5
+                        && d.usage_page() == 0xFF13
+                        && d.usage() == 0x0001
+                })
+                .collect();
+            if infos.is_empty() {
                 continue;
             }
-            match read(&dev) {
-                Ok(Some(s)) => {
-                    state = Some(s);
-                    break;
-                }
-                Ok(None) => {}
-                Err(e) => diag::event(KEY, format!("i/o failed: {e}")),
-            }
-        }
 
-        let state = match state {
-            Some(s) => {
-                self.seen = true;
-                s
+            let mut state = None;
+            for info in infos {
+                let Ok(dev) = api.open_path(info.path()) else { continue };
+                let Some(desc) = probe::descriptor(&dev) else { continue };
+                if probe::output_len(&desc, REQUEST_ID) != Some(62) || probe::input_len(&desc, REPLY_ID) != Some(62) {
+                    continue;
+                }
+                match read(&dev) {
+                    Ok(Some(s)) => {
+                        state = Some(s);
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(e) => diag::event(&key, format!("i/o failed: {e}")),
+                }
             }
-            None if self.seen => State::Unreachable,
-            None => return Vec::new(),
-        };
-        vec![Observation { id: KEY.into(), name: Some("Alienware AW920H".into()), kind: Some(Kind::Headset), state }]
+
+            let state = match state {
+                Some(s) => {
+                    self.seen.insert(key.clone());
+                    s
+                }
+                None if self.seen.contains(&key) => State::Unreachable,
+                None => continue,
+            };
+            out.push(Observation { id: key, name: Some(name.into()), kind: Some(Kind::Headset), state });
+        }
+        out
     }
 }
 

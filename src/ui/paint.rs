@@ -99,8 +99,12 @@ pub enum TextAlign {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum FontRole {
+    Title28Semi,
+    Title20Semi,
     Title14Semi,
+    Body13Reg,
     Name13Semi,
     Body12Semi,
     Body11_5Reg,
@@ -119,7 +123,10 @@ pub enum FontRole {
 }
 
 pub struct FontCache {
+    title_28_semi: HFONT,
+    title_20_semi: HFONT,
     title_14_semi: HFONT,
+    body_13_reg: HFONT,
     name_13_semi: HFONT,
     body_12_semi: HFONT,
     body_11_5_reg: HFONT,
@@ -140,7 +147,10 @@ pub struct FontCache {
 impl FontCache {
     pub fn new(scale: f32) -> Self {
         Self {
+            title_28_semi: create_ui_font(28.0, scale, FW_SEMIBOLD.0 as i32, false),
+            title_20_semi: create_ui_font(20.0, scale, FW_SEMIBOLD.0 as i32, false),
             title_14_semi: create_ui_font(14.0, scale, FW_SEMIBOLD.0 as i32, false),
+            body_13_reg: create_ui_font(13.0, scale, FW_NORMAL.0 as i32, false),
             name_13_semi: create_ui_font(13.0, scale, FW_SEMIBOLD.0 as i32, false),
             body_12_semi: create_ui_font(12.0, scale, FW_SEMIBOLD.0 as i32, false),
             body_11_5_reg: create_ui_font(11.5, scale, FW_NORMAL.0 as i32, false),
@@ -161,7 +171,10 @@ impl FontCache {
 
     pub fn get(&self, role: FontRole) -> HFONT {
         match role {
+            FontRole::Title28Semi => self.title_28_semi,
+            FontRole::Title20Semi => self.title_20_semi,
             FontRole::Title14Semi => self.title_14_semi,
+            FontRole::Body13Reg => self.body_13_reg,
             FontRole::Name13Semi => self.name_13_semi,
             FontRole::Body12Semi => self.body_12_semi,
             FontRole::Body11_5Reg => self.body_11_5_reg,
@@ -180,9 +193,12 @@ impl FontCache {
         }
     }
 
-    fn all(&self) -> [HFONT; 16] {
+    fn all(&self) -> [HFONT; 19] {
         [
+            self.title_28_semi,
+            self.title_20_semi,
             self.title_14_semi,
+            self.body_13_reg,
             self.name_13_semi,
             self.body_12_semi,
             self.body_11_5_reg,
@@ -291,6 +307,7 @@ pub fn draw_text(
     }
 }
 
+#[allow(dead_code)]
 pub fn measure_wrapped_height(hdc: HDC, font: HFONT, text: &str, max_width: i32) -> i32 {
     if text.is_empty() || max_width <= 0 {
         return 0;
@@ -335,6 +352,7 @@ pub fn draw_wrapped_text(hdc: HDC, font: HFONT, text: &str, rect: RectPx, color:
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum IconKind {
     Lock,
     Unlock,
@@ -551,6 +569,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Paints a filled rounded bar masked inside an outer rounded container (used for C2 tactile volume track).
+#[allow(dead_code)]
     pub fn fill_bar_inside_round_rect(
         &mut self,
         container: RectPx,
@@ -597,6 +616,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
+#[allow(dead_code)]
     pub fn draw_shadow_round_rect(
         &mut self,
         rect: RectPx,

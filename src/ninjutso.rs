@@ -22,6 +22,7 @@ use std::time::Duration;
 const SORA_VID: u16 = 0x1915;
 const SORA_RECEIVER: u16 = 0xAE1C;
 const SORA_CABLE: u16 = 0xAE11;
+const SORA_8K_PIDS: [u16; 5] = [0xAE8A, 0xAE8C, 0xAE12, 0xAE14, 0xAE16];
 const SORA_REPORT: u8 = 0x05;
 const SORA_CMD: u8 = 0x15;
 const SORA_LEN: usize = 32;
@@ -29,6 +30,8 @@ const SORA_LEN: usize = 32;
 const TEN_VID: u16 = 0x093A;
 const TEN_RECEIVER: u16 = 0xEB01;
 const TEN_CABLE: u16 = 0xE020;
+const SORA_V3_RECEIVER: u16 = 0xEB02;
+const SORA_V3_CABLE: u16 = 0xE010;
 const TEN_REPORT: u8 = 0x06;
 const TEN_ONLINE: u8 = 0x13;
 const TEN_PERCENT: u8 = 0x12;
@@ -42,9 +45,11 @@ impl Ninjutso {
     pub fn scan(&mut self, api: &HidApi) -> Vec<Observation> {
         let mut out = Vec::new();
         // The receiver is tried before the cable, as upstream does.
-        for pid in [SORA_RECEIVER, SORA_CABLE] {
+        let pids: Vec<u16> = [SORA_RECEIVER, SORA_CABLE].into_iter().chain(SORA_8K_PIDS).collect();
+        for pid in pids {
             let key = format!("ninjutso:{SORA_VID:04x}:{pid:04x}");
             let cable = pid == SORA_CABLE;
+            let is8k = SORA_8K_PIDS.contains(&pid);
             for info in api.device_list().filter(|d| {
                 d.vendor_id() == SORA_VID && d.product_id() == pid && d.usage_page() == 0xFFA0 && d.usage() == 0x0001
             }) {
@@ -55,9 +60,10 @@ impl Ninjutso {
                 }
                 match sora_query(&dev) {
                     Ok(Some(reply)) => {
-                        let state = sora_state(&reply, cable);
+                        let state = sora_state(&reply, cable, is8k);
                         diag::event(&key, format!("battery via report 0x{SORA_REPORT:02x}"));
-                        out.push(observation(&key, "Ninjutso Sora V2", state));
+                        let name = if is8k { "Ninjutso Sora V2 8K" } else { "Ninjutso Sora V2" };
+                        out.push(observation(&key, name, state));
                         break;
                     }
                     Ok(None) => {}
@@ -70,8 +76,10 @@ impl Ninjutso {
     }
 
     fn scan_ten(&mut self, api: &HidApi, out: &mut Vec<Observation>) {
-        for pid in [TEN_RECEIVER, TEN_CABLE] {
+        for pid in [TEN_RECEIVER, TEN_CABLE, SORA_V3_RECEIVER, SORA_V3_CABLE] {
             let key = format!("ninjutso:ten:{pid:04x}");
+            let sora_v3 = pid == SORA_V3_RECEIVER || pid == SORA_V3_CABLE;
+            let cable = pid == TEN_CABLE || pid == SORA_V3_CABLE;
             for info in api.device_list().filter(|d| {
                 d.vendor_id() == TEN_VID && d.product_id() == pid && d.usage_page() == 0xFF01 && d.usage() == 0x0001
             }) {
@@ -80,17 +88,19 @@ impl Ninjutso {
                 if probe::feature_len(&desc, TEN_REPORT) != Some(TEN_LEN) {
                     continue;
                 }
-                let reply = match ten_query(&dev, TEN_ONLINE) {
-                    Ok(Some(online)) => online,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        diag::event(&key, format!("i/o failed: {e}"));
+                if !cable {
+                    let reply = match ten_query(&dev, TEN_ONLINE) {
+                        Ok(Some(online)) => online,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            diag::event(&key, format!("i/o failed: {e}"));
+                            continue;
+                        }
+                    };
+                    if reply != 1 {
+                        // The dongle says the mouse is off or asleep.
                         continue;
                     }
-                };
-                if reply != 1 {
-                    // The dongle says the mouse is off or asleep.
-                    continue;
                 }
                 let percent = match ten_query(&dev, TEN_PERCENT) {
                     Ok(Some(p)) if p <= 100 => p,
@@ -108,11 +118,12 @@ impl Ninjutso {
                         continue;
                     }
                 };
+                let fallback = if sora_v3 { "Ninjutso Sora V3" } else { "Ninjutso Ten / Ten Air" };
                 let name = info
                     .product_string()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Ninjutso Ten / Ten Air");
+                    .unwrap_or(fallback);
                 diag::event(&key, format!("battery {percent}% via report 0x{TEN_REPORT:02x}"));
                 out.push(observation(&key, name, ten_state(percent, charging)));
                 break;
@@ -147,8 +158,9 @@ fn sora_query(dev: &HidDevice) -> hidapi::HidResult<Option<[u8; SORA_LEN]>> {
 }
 
 /// The cable counts as connected even though its reply says [12] = 0; a receiver needs the link.
-fn sora_state(r: &[u8], cable: bool) -> State {
-    if !(cable || r[12] != 0) {
+/// Sora V2 8K: a set charging flag also counts as connected (some ids are cables).
+fn sora_state(r: &[u8], cable: bool, is8k: bool) -> State {
+    if !(cable || r[12] != 0 || (is8k && r[10] != 0)) {
         return State::Unreachable;
     }
     State::Battery { percent: if r[9] == 0 { 100 } else { r[9] }, charging: r[10] != 0 }
@@ -193,13 +205,16 @@ mod tests {
 
     #[test]
     fn sora_zero_means_full_and_cable_counts_as_connected() {
-        assert_eq!(sora_state(&sora_reply(87, 0, 1), false), State::Battery { percent: 87, charging: false });
-        assert_eq!(sora_state(&sora_reply(0, 0, 1), false), State::Battery { percent: 100, charging: false });
-        assert_eq!(sora_state(&sora_reply(40, 1, 1), false), State::Battery { percent: 40, charging: true });
+        assert_eq!(sora_state(&sora_reply(87, 0, 1), false, false), State::Battery { percent: 87, charging: false });
+        assert_eq!(sora_state(&sora_reply(0, 0, 1), false, false), State::Battery { percent: 100, charging: false });
+        assert_eq!(sora_state(&sora_reply(40, 1, 1), false, false), State::Battery { percent: 40, charging: true });
         // On the cable the mouse answers [12] = 0 but is charging.
-        assert_eq!(sora_state(&sora_reply(40, 1, 0), true), State::Battery { percent: 40, charging: true });
+        assert_eq!(sora_state(&sora_reply(40, 1, 0), true, false), State::Battery { percent: 40, charging: true });
         // Receiver without a link: off or out of range.
-        assert_eq!(sora_state(&sora_reply(40, 0, 0), false), State::Unreachable);
+        assert_eq!(sora_state(&sora_reply(40, 0, 0), false, false), State::Unreachable);
+        // 8K: a set charging flag counts as connected.
+        assert_eq!(sora_state(&sora_reply(40, 1, 0), false, true), State::Battery { percent: 40, charging: true });
+        assert_eq!(sora_state(&sora_reply(40, 0, 0), false, true), State::Unreachable);
     }
 
     #[test]

@@ -89,6 +89,34 @@ impl Pulsar {
                 }
             }
         }
+        // 484D:1002 "Pulsar Dongle": the FO1 dongle's layout under another vendor id.
+        if !out.iter().any(|o| o.id == "pulsar:484d:1002") {
+            for info in api.device_list().filter(|d| {
+                d.vendor_id() == 0x484D
+                    && d.product_id() == 0x1002
+                    && d.interface_number() == 3
+                    && d.usage_page() == 0xFFFF
+                    && d.usage() == 0x0001
+            }) {
+                let Ok(dev) = api.open_path(info.path()) else { continue };
+                let Some(desc) = probe::descriptor(&dev) else { continue };
+                if caps(probe::input_len(&desc, 0)) != 65
+                    || caps(probe::output_len(&desc, 0)) != 65
+                    || caps(probe::feature_len(&desc, 0)) != 65
+                {
+                    continue;
+                }
+                let Reply::Battery(packet) = query(&dev, 0x08, 0x81, 0x01) else { continue };
+                let Some(percent) = packet_percent(&packet).filter(|p| *p >= 1) else { continue };
+                self.seen.insert("pulsar:484d:1002".into());
+                out.push(observation(
+                    "pulsar:484d:1002",
+                    "Pulsar wireless mouse",
+                    State::Battery { percent, charging: false },
+                ));
+                break;
+            }
+        }
         out
     }
 }

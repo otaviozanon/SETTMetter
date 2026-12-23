@@ -33,6 +33,7 @@ struct Model {
 const MODELS: &[Model] = &[
     Model { pid: 0x1002, name: "VAXEE wireless mouse" }, // 4K receiver
     Model { pid: 0x2002, name: "VAXEE 8K Wireless" },    // 8K receiver
+    Model { pid: 0x1007, name: "VAXEE wireless mouse" }, // XE-S (untested)
     Model { pid: 0x1011, name: "ZYGEN NP-01S V2 Wireless" }, // USB cable
 ];
 

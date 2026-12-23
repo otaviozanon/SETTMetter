@@ -65,12 +65,87 @@ impl RazerHeadset {
         self.blackshark_v2_hyperspeed(api, &mut out);
         self.barracuda_x_chroma(api, &mut out);
         self.barracuda_x(api, &mut out);
-        self.avnera(api, 0x0528, "Razer BlackShark V2 Pro (2020)", &mut out);
-        self.avnera(api, 0x0536, "Razer Barracuda X (2021)", &mut out);
+        self.kraken(api, &mut out);
+        self.avnera(api, 0x0528, "Razer BlackShark V2 Pro (2020)", false, 3, &mut out);
+        self.avnera(api, 0x0536, "Razer Barracuda X (2021)", false, 3, &mut out);
+        self.avnera(api, 0x051C, "Razer Nari", true, 5, &mut out);
+        self.avnera(api, 0x051A, "Razer Nari Ultimate", true, 5, &mut out);
+        self.avnera(api, 0x051E, "Razer Nari Essential", true, 5, &mut out);
         self.blackshark_v2_pro_2023(api, &mut out);
         self.blackshark_v3x(api, &mut out);
         self.blackshark_v3(api, &mut out);
         out
+    }
+
+    // ---- Kraken V4 / V4 Pro / Kitty V3 Pro / BlackShark V2 HyperSpeed cable ----------------
+
+    fn kraken(&mut self, api: &HidApi, out: &mut Vec<Observation>) {
+        const MODELS: &[(u16, u16, &str, bool)] = &[
+            (0x056C, 0xFF14, "Razer Kraken V4", false),
+            (0x0568, 0xFF00, "Razer Kraken V4 Pro", false),
+            (0x0588, 0xFF14, "Razer Kraken Kitty V3 Pro", false),
+            (0x056E, 0xFF14, "Razer BlackShark V2 HyperSpeed", true),
+        ];
+        for &(pid, page, name, cable) in MODELS {
+            if let Some(cached) = self.cached(pid) {
+                out.push(cached);
+                continue;
+            }
+            let mut found = None;
+            for info in api.device_list().filter(|d| {
+                d.vendor_id() == VID && d.product_id() == pid && d.usage_page() == page && d.usage() == 0x0001
+            }) {
+                let Ok(dev) = api.open_path(info.path()) else { continue };
+                let Some(desc) = probe::descriptor(&dev) else { continue };
+                if probe::output_len(&desc, 0x02) != Some(64) || probe::input_len(&desc, 0x02) != Some(64) {
+                    continue;
+                }
+                let domain = if cable { 0x00 } else { 0x80 };
+                let Some(level) = self.kraken_query(&dev, 0x21, domain) else { continue };
+                if !(1..=100).contains(&level) {
+                    continue;
+                }
+                let charging = self.kraken_query(&dev, 0x2A, domain) == Some(1);
+                found = Some(State::Battery { percent: level, charging });
+                break;
+            }
+            if let Some(state) = found {
+                let observation = obs(pid, name, state);
+                diag::event(&format!("razer:{pid:04x}"), format!("battery via MTK GET 21: {state:?}"));
+                self.cache.insert(pid, Cached { at: Instant::now(), observation: observation.clone() });
+                out.push(observation);
+            }
+        }
+    }
+
+    fn kraken_query(&mut self, dev: &HidDevice, cmd: u8, domain: u8) -> Option<u8> {
+        let seq = 0x60 | (self.hs_seq & 0x1F);
+        self.hs_seq = self.hs_seq.wrapping_add(1);
+        let mut b = [0u8; 64];
+        b[0] = 0x02;
+        b[2] = seq;
+        b[6] = 0x04;
+        b[9] = domain;
+        b[10] = cmd;
+        b[62] = b[..62].iter().fold(0u8, |c, x| c ^ x);
+        drain(dev);
+        if dev.write(&b).is_err() {
+            return None;
+        }
+        let deadline = Instant::now() + Duration::from_millis(650);
+        let mut buf = [0u8; 1024];
+        while Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(Instant::now()).as_millis().max(1) as i32;
+            let n = match dev.read_timeout(&mut buf, left.min(200)) {
+                Ok(0) => continue,
+                Ok(n) => n,
+                Err(_) => return None,
+            };
+            if let Some(value) = parse_kraken(&buf[..n], cmd, seq, domain) {
+                return Some(value);
+            }
+        }
+        None
     }
 
     // ---- BlackShark V2 HyperSpeed: MediaTek vendor HID (not the V2 Pro PA protocol) ----------
@@ -168,14 +243,14 @@ impl RazerHeadset {
 
     // ---- Avnera feature-report headsets ------------------------------------------------------
 
-    fn avnera(&mut self, api: &HidApi, pid: u16, name: &'static str, out: &mut Vec<Observation>) {
+    fn avnera(&mut self, api: &HidApi, pid: u16, name: &'static str, nari: bool, iface: i32, out: &mut Vec<Observation>) {
         const FRESH: [u8; 9] = [0xFF, 0x0F, 0x05, 0xFE, 0x12, 0x04, 0x1F, 0x08, 0x05];
         const STALE: [u8; 9] = [0xFF, 0x01, 0x00, 0xFE, 0x12, 0x04, 0x1F, 0x08, 0x05];
         let key = format!("razer:{pid:04x}");
         for info in api.device_list().filter(|d| {
             d.vendor_id() == VID
                 && d.product_id() == pid
-                && d.interface_number() == 3
+                && d.interface_number() == iface
                 && d.usage_page() == 0xFF00
                 && d.usage() == 0x0001
         }) {
@@ -219,7 +294,9 @@ impl RazerHeadset {
                 out.push(obs(pid, name, State::Off));
                 continue;
             }
-            let charging = r[11] == 0x09;
+            // Nari reports its cable state in byte 9: 05 charging, 06 charged. Other Avnera
+            // models use byte 11: 09 charging.
+            let charging = r[11] == 0x09 || (nari && r[9] == 0x05);
             let state = match (charging, r[14] <= 100) {
                 (false, true) => {
                     self.last_percent.insert(pid, r[14]);
@@ -266,8 +343,7 @@ impl RazerHeadset {
     // ---- BlackShark V3 X ---------------------------------------------------------------------
 
     fn blackshark_v3x(&mut self, api: &HidApi, out: &mut Vec<Observation>) {
-        const NAME: &str = "Razer BlackShark V3 X";
-        for pid in [0x057D, 0x057C] {
+        for pid in [0x057D, 0x057C, 0x0A5B, 0x1021] {
             let cache_key = format!("razer:{pid:04x}");
             if !api.device_list().any(|d| d.vendor_id() == VID && d.product_id() == pid && d.interface_number() == 0) {
                 continue;
@@ -289,7 +365,12 @@ impl RazerHeadset {
                     continue;
                 }
                 let charging = self.v3x_get(&dev, 0x84) == Some(1);
-                let observation = obs(pid, NAME, State::Battery { percent: level, charging });
+                let name = match pid {
+                    0x0A5B => "Razer BlackShark V3 X for Xbox",
+                    0x1021 => "Razer BlackShark V3 X for PlayStation",
+                    _ => "Razer BlackShark V3 X",
+                };
+                let observation = obs(pid, name, State::Battery { percent: level, charging });
                 diag::event(&cache_key, format!("battery via class 07 cmd 80: {level}%"));
                 self.cache.insert(pid, Cached { at: Instant::now(), observation: observation.clone() });
                 out.push(observation);
@@ -330,7 +411,7 @@ impl RazerHeadset {
     // ---- BlackShark V3 / V3 Pro --------------------------------------------------------------
 
     fn blackshark_v3(&mut self, api: &HidApi, out: &mut Vec<Observation>) {
-        for pid in [0x0576, 0x0577, 0x0579, 0x057A, 0x0A4E, 0x0A55] {
+        for pid in [0x0576, 0x0577, 0x0579, 0x057A, 0x0A4E, 0x0A55, 0x0A51, 0x0A58, 0x101B, 0x101C, 0x101E] {
             if !api.device_list().any(|d| d.vendor_id() == VID && d.product_id() == pid && d.interface_number() == 5) {
                 continue;
             }
@@ -413,6 +494,15 @@ fn obs(pid: u16, name: &'static str, state: State) -> Observation {
 }
 
 fn v3_name(pid: u16) -> &'static str {
+    if pid == 0x101B || pid == 0x101C {
+        return "Razer BlackShark V3 Pro for PlayStation";
+    }
+    if pid == 0x0A51 || pid == 0x0A58 {
+        return "Razer BlackShark V3 for Xbox";
+    }
+    if pid == 0x101E {
+        return "Razer BlackShark V3 for PlayStation";
+    }
     if pid == 0x0A4E || pid == 0x0A55 {
         return "Razer BlackShark V3 Pro for Xbox";
     }
@@ -421,6 +511,29 @@ fn v3_name(pid: u16) -> &'static str {
     } else {
         "Razer BlackShark V3"
     }
+}
+
+/// Kraken V4 / V4 Pro / Kitty V3 Pro / HyperSpeed cable GET reply.
+fn parse_kraken(r: &[u8], cmd: u8, seq: u8, domain: u8) -> Option<u8> {
+    if r.len() < 64
+        || r[0] != 0x02
+        || (r[2] & 0x1F) != (seq & 0x1F)
+        || r[8] != 0x80
+        || (r[9] != domain && r[9] != 0x80)
+        || r[10] != cmd
+        || r[11] != 0x01
+        || !(1..=48).contains(&r[12])
+    {
+        return None;
+    }
+    let mut checksum = 0u8;
+    for b in &r[1..62] {
+        checksum ^= *b;
+    }
+    if r[62] != checksum && r[62] != (checksum ^ 0x02) {
+        return None;
+    }
+    Some(r[13])
 }
 
 // ---- BlackShark V2 HyperSpeed / Barracuda X Chroma (0x60 sequence protocol) -----------------

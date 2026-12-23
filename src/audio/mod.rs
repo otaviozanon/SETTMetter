@@ -99,6 +99,7 @@ enum EngineMsg {
         action: AppAction,
         reply: mpsc::SyncSender<AppState>,
     },
+    #[allow(dead_code)]
     ApplyActionAsync {
         action: AppAction,
     },
@@ -169,6 +170,7 @@ impl AudioEngine {
         guard.clone()
     }
 
+    #[allow(dead_code)]
     pub fn apply_action_async(&self, action: AppAction) {
         let is_volume = matches!(action, AppAction::SetVolume { .. });
         if is_volume {

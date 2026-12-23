@@ -37,20 +37,34 @@ const DTR_CONTROL_ENABLE: u32 = 1;
 const RTS_CONTROL_ENABLE: u32 = 1;
 
 struct Model {
+    vid: u16,
     pid: u16,
     name: &'static str,
     wired: bool,
 }
 
 const MODELS: &[Model] = &[
-    Model { pid: 0x11CB, name: "ATK N9 Pro", wired: false },
-    Model { pid: 0x11CA, name: "ATK N9 Pro", wired: true },
-    Model { pid: 0x1204, name: "ATK N9 Ultra", wired: false },
-    Model { pid: 0x1203, name: "ATK N9 Ultra", wired: true },
+    Model { vid: 0x373B, pid: 0x11CB, name: "ATK N9 Pro", wired: false },
+    Model { vid: 0x373B, pid: 0x11CA, name: "ATK N9 Pro", wired: true },
+    Model { vid: 0x373B, pid: 0x1204, name: "ATK N9 Ultra", wired: false },
+    Model { vid: 0x373B, pid: 0x1203, name: "ATK N9 Ultra", wired: true },
+    // Havit's software uses the same serial protocol for 3206 receivers/cables; listed only when
+    // they answer the plain request (an untested id is asked five times, then every 10 minutes).
+    Model { vid: 0x3206, pid: 0x0861, name: "Fuxi-H6", wired: false },
+    Model { vid: 0x3206, pid: 0x0871, name: "Edge Wireless", wired: false },
+    Model { vid: 0x3206, pid: 0x0881, name: "H898 Wireless", wired: false },
 ];
 
 #[derive(Default)]
-pub struct AtkSerial;
+struct Pace {
+    misses: u32,
+    next_ask: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct AtkSerial {
+    paces: std::collections::HashMap<u16, Pace>,
+}
 
 struct Port {
     name: String,
@@ -62,7 +76,15 @@ impl AtkSerial {
         let mut out: Vec<Observation> = Vec::new();
         for port in ports() {
             let model = port.model;
-            let key = format!("atk-serial:{:04x}", model.pid);
+            let unproven = model.vid != VID;
+            if unproven && self.paces.get(&model.pid).and_then(|p| p.next_ask).is_some_and(|t| Instant::now() < t) {
+                continue;
+            }
+            let key = if unproven {
+                format!("serial:{:04x}:{:04x}", model.vid, model.pid)
+            } else {
+                format!("atk-serial:{:04x}", model.pid)
+            };
             if out.iter().any(|o| o.id == key) {
                 continue;
             }
@@ -72,6 +94,17 @@ impl AtkSerial {
                 continue;
             };
             let Some(status) = serial.command(0x00, 0x04) else { continue };
+            if unproven && status.get(1).is_none_or(|v| *v > 1) {
+                let pace = self.paces.entry(model.pid).or_default();
+                pace.misses = pace.misses.saturating_add(1);
+                if pace.misses >= 5 {
+                    pace.next_ask = Some(Instant::now() + Duration::from_secs(10 * 60));
+                }
+                continue;
+            }
+            if unproven {
+                self.paces.remove(&model.pid);
+            }
             let connected = status.get(1) == Some(&1);
             let mut level = None;
             if connected && let Some(reply) = serial.command(0x00, 0x03) {
@@ -117,7 +150,7 @@ fn ports() -> Vec<Port> {
             }
             let len = id.iter().position(|c| *c == 0).unwrap_or(id.len());
             let id = String::from_utf16_lossy(&id[..len]).to_ascii_uppercase();
-            let Some(model) = MODELS.iter().find(|m| id.contains(&format!("VID_{VID:04X}&PID_{:04X}", m.pid))) else { continue };
+            let Some(model) = MODELS.iter().find(|m| id.contains(&format!("VID_{:04X}&PID_{:04X}", m.vid, m.pid))) else { continue };
             let key = SetupDiOpenDevRegKey(set, &data, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
             if key == INVALID_HANDLE_VALUE {
                 continue;

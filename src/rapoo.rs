@@ -58,10 +58,15 @@ const MODELS: &[Model] = &[
     Model { cable: 0x4618, receiver: 0x1418, name: "Rapoo VT9 Max" },
     Model { cable: 0x4415, receiver: 0x1215, name: "Rapoo VT3 Pro" },
     Model { cable: 0x4433, receiver: 0x1233, name: "Rapoo VT1 Pro Max" },
+    Model { cable: 0x1205, receiver: 0x1205, name: "Rapoo VT9 PRO" },
+    Model { cable: 0x1211, receiver: 0x1211, name: "Rapoo VT9 PRO" },
 ];
 
 /// Receivers/pids confirmed to send the legacy 7-byte 0xBB status report.
-const LEGACY_PIDS: &[u16] = &[0x1215, 0x4415, 0x1233, 0x4433, 0x1244];
+const LEGACY_PIDS: &[u16] = &[
+    0x1215, 0x4415, 0x1233, 0x4433, 0x1244, 0x185A, 0x1200, 0x1205, 0x1211, 0x1214, 0x1227, 0x1230, 0x1231,
+    0x1235, 0x1213, 0x1845, 0x184B, 0x1861, 0x1601, 0x1844, 0x1846, 0x1847, 0x1849, 0x1851, 0x1870, 0x1871,
+];
 
 fn find_model(pid: u16) -> Option<&'static Model> {
     MODELS.iter().find(|m| pid == m.cable || pid == m.receiver)
@@ -186,7 +191,76 @@ impl Rapoo {
                 });
             }
         }
+        // Active query 80 01 00 .. 7E: VT3SE and other ids with the same two collections.
+        const ASKED: &[(u16, u16, &str, &str)] = &[
+            (0x24AE, 0x189F, "rapoo:vt3se", "Rapoo VT3SE"),
+            (0x24AE, 0x189E, "rapoo:189E", "Rapoo VT9SE PLUS"),
+            (0x24AE, 0x1856, "rapoo:1856", "Rapoo wireless mouse"),
+            (0x24AE, 0x1869, "rapoo:1869", "Rapoo wireless mouse"),
+            (0x1956, 0x3001, "rapoo:1956:3001", "Wireless gaming mouse"),
+        ];
+        for &(vid, pid, key, name) in ASKED {
+            if out.iter().any(|o| o.id == key) {
+                continue;
+            }
+            if let Some(percent) = self.asked(api, vid, pid) {
+                self.seen.insert(key.to_string());
+                out.push(Observation {
+                    id: key.into(),
+                    name: Some(name.into()),
+                    kind: Some(Kind::Mouse),
+                    state: State::Battery { percent, charging: false },
+                });
+            }
+        }
         out
+    }
+
+    fn asked(&self, api: &HidApi, vid: u16, pid: u16) -> Option<u8> {
+        let mut inputs = Vec::new();
+        let mut triggers = Vec::new();
+        for info in api.device_list().filter(|d| d.vendor_id() == vid && d.product_id() == pid) {
+            let Ok(dev) = api.open_path(info.path()) else { continue };
+            let Some(desc) = probe::descriptor(&dev) else { continue };
+            if info.usage_page() == 0xFF01
+                && info.usage() == 0x0001
+                && probe::input_len(&desc, 0).is_some_and(|n| n >= 7)
+            {
+                inputs.push(info.path().to_owned());
+            }
+            if info.usage_page() == 0xFF02
+                && info.usage() == 0x0001
+                && probe::feature_len(&desc, 0).is_some_and(|n| n >= 8)
+            {
+                triggers.push(info.path().to_owned());
+            }
+        }
+        for rx_path in &inputs {
+            for tx_path in &triggers {
+                let (Ok(rx), Ok(tx)) = (api.open_path(rx_path), api.open_path(tx_path)) else { continue };
+                let req = [0x00u8, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E];
+                while let Ok(n) = rx.read_timeout(&mut [0u8; 64], 0) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+                if tx.send_feature_report(&req).is_err() {
+                    continue;
+                }
+                let deadline = Instant::now() + Duration::from_millis(2000);
+                let mut buf = [0u8; 64];
+                while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                    match rx.read_timeout(&mut buf, left.as_millis().clamp(1, 100) as i32) {
+                        Ok(n) if n >= 3 && buf[0] == 0x06 && buf[1] == 0x56 && buf[2] <= 100 => {
+                            return Some(buf[2]);
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
@@ -199,7 +273,7 @@ fn profile(desc: &[u8], pid: u16) -> Option<Profile> {
     }
     match probe::input_len(desc, NORDIC_REPORT) {
         Some(16 | 19) => Some(Profile::Nordic54L),
-        Some(13) if pid == 0x1417 => Some(Profile::Nordic54L),
+        Some(13) if matches!(pid, 0x1417 | 0x1214 | 0x1423 | 0x4616) => Some(Profile::Nordic54L),
         _ => None,
     }
 }

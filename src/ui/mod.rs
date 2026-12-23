@@ -8,7 +8,8 @@ use std::mem::size_of;
 
 use winaudio::Win32::Foundation::{COLORREF, HWND};
 use winaudio::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
 };
 use winaudio::Win32::Graphics::Gdi::{
@@ -138,6 +139,33 @@ impl Drop for DibBackbuffer {
 }
 
 /// Rounded corners and a 1px border in the panel's own border colour.
+/// Paints the native title bar with the app theme (dark title bar plus caption/text colors).
+pub(crate) fn apply_dwm_titlebar(hwnd: HWND, dark: bool, bg: Color, text: Color) {
+    let dark_flag: u32 = u32::from(dark);
+    let caption = bg.colorref();
+    let ink = text.colorref();
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark_flag).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            (&raw const caption).cast::<c_void>(),
+            size_of::<COLORREF>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            (&raw const ink).cast::<c_void>(),
+            size_of::<COLORREF>() as u32,
+        );
+    }
+}
+
 pub(crate) fn apply_dwm_chrome(hwnd: HWND, border_color: Color) -> bool {
     let corner = DWMWCP_ROUND;
     let border = border_color.colorref();

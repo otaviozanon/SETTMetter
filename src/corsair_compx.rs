@@ -17,6 +17,8 @@ const VID: u16 = 0x1B1C;
 const MODELS: &[(u16, &str)] = &[
     (0x2B2A, "Corsair Sabre V2 Pro Ultralight"),
     (0x2B34, "Corsair Sabre v2 PRO WIRELESS MG"),
+    (0x2B28, "Corsair Sabre v2 Pro Ultralight"),
+    (0x2B35, "Corsair Sabre v2 PRO WIRELESS CF"),
 ];
 const REPORT_ID: u8 = 0x08;
 const LEN: usize = 17;

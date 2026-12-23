@@ -1,74 +1,107 @@
 <div align="center">
 
-# ⚡ SETTMetter
+<img src="assets/icon-64.png" width="88" alt="SETTMetter icon">
 
-Wireless device battery levels and system monitoring (CPU/RAM/GPU/VRAM/temperatures) on the Windows 11 taskbar.
+# SETTMetter
 
-One native executable, no installer, no runtime, no service. The only network access is the update check against the GitHub releases page, plus the optional CPU-temperature driver fetched through `winget` when you ask for it.
+**Battery levels for your wireless devices and live system monitoring — right on the Windows 11 taskbar.**
 
-</div> 
+Small native Rust app: no installer, no web view, no runtime, no background service.
+
+</div>
+
+SETTMetter lives next to the notification area as a compact, theme-aware taskbar widget. It reads supported wireless mice, keyboards, headsets, controllers and audio devices, shows CPU/RAM/GPU/VRAM usage and temperatures beside them, and opens a full settings window on right-click to control everything — including a matching audio panel and a game overlay.
+
+The only outbound network request is the update check against GitHub Releases.
 
 ## Features
 
-- **Devices** — Logitech (HID++, G435/G735), Bluetooth LE and classic Bluetooth, Xbox, PlayStation, Switch Pro, Steam, GameSir, Flydigi and BEITONG controllers, Corsair, Razer (mice and headsets), SteelSeries (incl. Nova Elite), HyperX, Astro, ROCCAT, NZXT, Plantronics, Alienware, MAONO, CROCIRIS, DARKRIM, Press Play, Fractal, Airoha-dongle headsets (Audeze Maxwell, AKG N9, ENDORFY Viro), AULA; Glorious, Hitscan, WLMouse, LAMZU, Arbiter, Endgame Gear, VAXEE, Scyrox, Ninjutso, Sprime, Finalmouse, MSI, Cooler Master, ZOWIE, PIAO, Niceboy, Chimera, Zebronics, Zenith, RAWM, Darmoshark, MCHOSE and Compx/Areson/Kysona mice (Pulsar, ATK/VXE, G-Wolves, Redragon, HECATE, Hitscan, Attack Shark); Keychron, Evision (ATK/VGN/AULA/Redragon), SONiX, Rongyuan, DAREU, Royal Kludge, Wobkey, Cherry, NuPhy and Semico keyboards; Turtle Beach, Sony INZONE, PlayStation Link, JBL/Jabra/Soundcore/Marshall/Moondrop, Phone Link, AirPods/Beats, Galaxy Buds, Nothing Ear and Fast Pair audio devices; RAPOO, VGN Client and Incott/Wraith mice; ASUS ROG devices; generic USB HID and optional [HeadsetControl](https://github.com/Sapd/HeadsetControl) headsets.
-- **Sensors** — CPU, RAM, GPU and VRAM usage plus CPU/GPU/SSD temperatures, each with its own checkbox, including per-adapter toggles on multi-GPU machines.
+- **Devices** — battery and status for a broad set of wireless gear:
+  - **Mice** — Logitech (HID++, G435/G735/Centurion), Razer, Corsair, SteelSeries, Glorious, WLMouse, Hitscan, Lamzu, Arbiter, Endgame Gear, VAXEE, Zowie, MSI, Cooler Master, Pulsar, Scyrox, Ninjutso (Sora V2/V3), Sprime, Finalmouse, ATK/VXE, G-Wolves, Redragon, MCHOSE, DAREU, Delux, Kysona, Darmoshark, ASUS ROG, Rapoo, VGN Client, Incott/Wraith, and the shared-receiver table covering HATOR, ENDORFY, AJAZZ, CHERRY, Turtle Beach, Sony INZONE, Akko, XIBERIA, Semico, NearLink, C-Media, Pwnage and more.
+  - **Keyboards** — Keychron, Evision (ATK/VGN/AULA/Redragon), SONiX, Rongyuan, DAREU, Royal Kludge, Wobkey, CHERRY, NuPhy and Semico.
+  - **Headsets and audio** — HyperX, Astro, ROCCAT, NZXT, Plantronics, Alienware, MAONO, CROCIRIS, DARKRIM, Press Play, Fractal, AULA, Airoha-dongle headsets (Audeze Maxwell, AKG N9, ENDORFY Viro), Turtle Beach Stealth 600/700 Gen 3, Sony INZONE, PlayStation Link, JBL, Jabra, Soundcore, Marshall, Moondrop, Phone Link, AirPods/Beats, Galaxy Buds, Nothing Ear, Fast Pair, and optional [HeadsetControl](https://github.com/Sapd/HeadsetControl) devices.
+  - **Controllers** — Xbox, PlayStation, Switch Pro, Steam, GameSir (Nova, Cyclone, G7 Pro), Flydigi, BEITONG, MOJHON, SCUF Nemesis, iKF, and generic USB HID.
+- **Sensors** — CPU, RAM, GPU and VRAM usage plus CPU/GPU/SSD temperatures, each individually toggleable, including per-adapter GPU toggles.
 - **Presets** — one-click sensor and icon combinations.
-- **Alerts** — CPU/GPU temperature thresholds with hysteresis, and a notification when a device drops to 15%.
-- **History graph** — a popup plotting the last ~5 minutes of CPU/RAM/GPU usage.
-- **Audio** — lock the default output/microphone in place, mute the microphone with one click, keep a separate Default and Communications device, disable audio enhancements and unused endpoints, save device profiles, and route a microphone to any output ("listen to this device"). Drag the device cards to set your own order (kept across restarts and hot-plug). Everything lives in a flyout panel and in the right-click menu.
-- **Microphone indicator** — a mic glyph at the right end of the widget, red and slashed while every active microphone is muted; click it to mute/unmute (it can be hidden in **Settings → Audio**). A configurable system-wide **mute shortcut** (**Settings → Audio → Mute shortcut**, `Break` by default) toggles the Windows microphone with a choice of mute/unmute cues (synthesized tones or spoken "Muted"/"Unmuted") and a volume slider; when an app binds the same key (Discord's mute keybind), both toggle together, and the mic click sends that key too.
-- **Native look** — follows the light/dark taskbar theme, scales with DPI, uses Windows' own Fluent icons.
-- **Fallback tray icon** — keeps the settings menu reachable when every device and sensor is hidden.
-- **Updates** - checks the GitHub releases page at launch and once an hour; when a new version is downloaded it notifies, and **Update to vX** in the menu replaces the running exe (restarts automatically, still elevated).
-- **Private** — no telemetry, no accounts; the only outbound call is that update check.
+- **Alerts** — CPU/GPU temperature thresholds with hysteresis, and a low-battery notification when a device drops to 15%.
+- **History** — a popup graph showing the last ~5 minutes of CPU/RAM/GPU usage.
+- **Audio** — control audio from the same main window under five dedicated pages:
+  - **Audio General** — mute the microphone, show it in the widget, configure the global mute shortcut, mute sound and volume.
+  - **Audio Output** — per-device default, communications, volume, mute, enhancements, disable and pin controls.
+  - **Audio Input** — the same controls plus _Listen to this device_ and listen target selection.
+  - **Audio Profile** — save, load and delete audio profiles.
+  - **Audio Settings** — lock default devices, separate Communications, automatic enhancement/unused-device disabling and audio service tools.
+- **Microphone indicator** — a mic glyph at the end of the widget turns red and slashed while active microphones are muted. Left-click toggles mute; right-click opens the main window directly on **Audio General**. A system-wide shortcut (default `Break`) toggles mute with synthesized or spoken cues; when an app uses the same keybind, both follow the same click.
+- **Game overlay** — shows battery levels over full-screen games or always on top, in a corner or dragged anywhere, with size, opacity, hide-from-capture, device names and low-battery-only options.
+- **Native window** — the settings window uses a standard Windows frame (move, resize, minimize, maximize, close), a dark/light title bar matching the app theme, and the app icon in the title bar and taskbar.
+- **SETTPixel-style layout** — grouped sidebar (System, Audio, App), cards, switches, segmented pills and sliders with an orange accent matching the app icon. Changes apply immediately.
+- **Fallback tray icon** — keeps the settings menu reachable even when every device and sensor is hidden.
+- **Updates** — checks GitHub Releases at launch and hourly; a newer version can be installed directly from the window and restarts automatically.
+- **Private** — no accounts, no telemetry; only the update check leaves the machine.
 
-## Install
+## Download
 
-Download `SETTMetter.exe` from the [latest release](https://github.com/otaviozanon/SETTMetter/releases/latest) and run it. No install step: the widget attaches to the taskbar and stays there.
+Grab `SETTMetter.exe` from the [latest release](https://github.com/otaviozanon/SETTMetter/releases/latest) and run it. No install step: the widget attaches to the taskbar and stays there.
 
-Administrator rights are required - the manifest requests elevation, which the CPU temperature sensor needs. Because of that, **Start with Windows** (off by default) registers a logon task with the highest privileges: Windows silently blocks elevated programs started from the Run key.
+Requires Windows 11 x64. Administrator rights are required because the manifest requests elevation (needed for CPU temperature monitoring).
 
-CPU temperature also needs the [PawnIO](https://pawnio.eu) driver, a one-time signed install. Without it the reading falls back to Windows' ACPI thermal zone, which most desktop boards don't expose — so a desktop shows no CPU temperature. The app offers to install it through winget (`namazso.PawnIO`) and reopens itself when done; the same item stays in the menu. "Copy diagnostics" reports which source answered, or why none did.
+**Start with Windows** (off by default) registers a logon task with highest privileges, since Windows blocks elevated programs started from the Run key.
+
+**CPU temperature** needs the [PawnIO](https://pawnio.eu) driver, a one-time signed install. Without it the reading falls back to Windows' ACPI thermal zone, which most desktop boards do not expose. SETTMetter can install it through `winget` (`namazso.PawnIO`) and reopen itself afterward; the same action remains available in **General**. **Copy diagnostics** reports which source answered, or why none did.
 
 ## Usage
 
-Right-click the widget (or the fallback tray icon) for the settings window:
+Right-click the widget (or the fallback tray icon) to open the main window. Right-click the microphone glyph to open it directly on **Audio General**.
 
-- **Sensors** — live CPU/RAM/GPU/VRAM/SSD readings next to their checkboxes, per-adapter GPU rows, and the quick presets.
-- **Display** - which group icons are drawn, the refresh rate, which monitor's taskbar hosts the widget, the manual position offset, and how tightly the readings are packed.
-- **Alerts** — low-battery notifications and the CPU/GPU temperature thresholds, as sliders.
-- **Devices** — every detected device with its level; uncheck to hide it from the taskbar.
-- **Audio** — mute, device lock, separate communications device, enhancement/unused-device automation, the mute shortcut, re-enabling all endpoints, restarting the Windows audio service, and a shortcut to the full audio panel.
-- **General** — start with Windows, updates, refresh now, usage history, diagnostics, device probing, the CPU-temperature driver, the classic menu and exit.
+| Page               | What it controls                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Sensors**        | Live CPU/RAM/GPU/VRAM/SSD readings next to each checkbox, per-adapter GPU rows and quick presets.                                                |
+| **Display**        | Taskbar icons, refresh rate, target monitor, manual offset, spacing and text scale.                                                              |
+| **Alerts**         | Low-battery notifications and CPU/GPU temperature thresholds.                                                                                    |
+| **Devices**        | Every detected device and its reading; uncheck to hide it from the taskbar.                                                                      |
+| **Audio General**  | Microphone mute, widget mic visibility, mute shortcut, mute sound and volume.                                                                    |
+| **Audio Output**   | Playback devices: Default, Communications, volume, mute, enhancements, disable, pin.                                                             |
+| **Audio Input**    | Recording devices with the same controls plus listen routing.                                                                                    |
+| **Audio Profile**  | Save, apply and delete audio profiles.                                                                                                           |
+| **Audio Settings** | Default-device lock, separate Communications, automatic device handling and service restart.                                                     |
+| **Game overlay**   | Overlay toggle and preview, position (Top left / Top right / Custom drag), display condition, size, opacity, capture hiding and content filters. |
+| **General**        | Start with Windows, updates, refresh, history, diagnostics, device probe, CPU driver, classic menu and exit.                                     |
 
-Left-clicking the mic glyph at the right end of the widget mutes/unmutes; left clicks anywhere else on the widget do nothing. Right-clicking the mic opens the audio panel; right-clicking anywhere else opens the settings window.
+**Mouse controls**
 
-Both windows have a **power** button in the header (closes SETTMetter; a second click confirms, like **Exit SETTMetter** in General). Pinned devices stay at the top of the list, and dragging a card still saves your order inside the pinned and unpinned blocks.
+- Left-click the mic glyph: toggle microphone mute.
+- Left-click elsewhere on the widget: no action.
+- Right-click the mic glyph: open the main window on **Audio General**.
+- Right-click elsewhere on the widget: open the main window on the last page.
+- Hover the widget: full device names and status, top CPU/RAM/GPU processes and current audio defaults.
 
-Hover the widget for each device's full name and status; the tooltip also lists the top CPU/RAM/GPU-consuming processes and the current audio defaults.
+**Window controls**
+
+- Use the native title bar to move, resize, minimize, maximize or close the window.
+- The header **power** button exits SETTMetter; a second click confirms, same as **Exit SETTMetter**.
+- For **Custom** overlay position: choose it, drag the overlay where you want it, then right-click or double-click to finish. Choosing Top left or Top right resets the custom position.
 
 ## How it works
 
-- **Taskbar widget** — a small transparent child window attached to the taskbar next to the notification area, redrawn with per-pixel alpha text.
-- **Panels** — the audio panel and the settings window are ownerdraw popups sharing one painter (`src/ui`): 32-bit DIB backbuffer, GDI text, DWM-rounded corners, follows the Windows light/dark theme.
-- **Devices** — Logitech HID++ feature queries, BLE GATT Battery Service, classic Bluetooth properties, `Windows.Gaming.Input` for Xbox controllers, raw input reports for DualSense/DualShock, and vendor dongle protocols for the other supported brands.
-- **Sensors** — PDH performance counters for CPU/RAM/disk, DXGI + D3DKMT/NVML for GPU usage, VRAM and temperature across every adapter, and a PawnIO-based MSR reader for CPU package temperature.
-- **Settings** — hot-path values (hidden devices/sensors, masks, refresh interval) are cached in memory and reloaded only after a menu toggle, instead of hitting the registry on every redraw.
+- **Taskbar widget** — a transparent child window attached to the taskbar next to the notification area, drawn with per-pixel alpha text.
+- **Main window** — one native-framed window with a single custom painter: 32-bit DIB back buffer, GDI text, rounded cards and the Windows light/dark theme.
+- **Devices** — Logitech HID++ feature queries, Bluetooth LE GATT Battery Service, classic Bluetooth properties, Xbox controllers, raw input reports for DualSense/DualShock and vendor dongle protocols for the remaining brands.
+- **Sensors** — PDH performance counters for CPU/RAM/disk, DXGI plus D3DKMT/NVML for GPU usage, VRAM and temperature, and a PawnIO-based MSR reader for CPU package temperature.
+- **Audio** — the audio engine uses Core Audio and policy configuration for device locking, endpoint control, listen routing, per-app profiles and service management.
+- **Game overlay** — a layered, click-through, never-activated topmost window rendered with `UpdateLayeredWindow` from a GDI mask/color pass; it never reads or injects into a game.
+- **Settings** — hot-path values (hidden devices/sensors, masks, refresh interval) are cached in memory and reloaded after changes instead of reading the registry on every redraw.
 
 ## Credits
 
 - [taskbar-battery](https://github.com/renanleonel/windows-taskbar-battery) by Renan Leonel — the base this project was forked from.
-- [audio-lock](https://github.com/Paragon-Tweaks/audio-lock) by Paragon Tweaks — the audio device lock, microphone mute, profile manager and flyout panel (GPL-3.0).
+- [audio-lock](https://github.com/Paragon-Tweaks/audio-lock) by Paragon Tweaks — the audio device lock, microphone mute, profile manager and audio panel design (GPL-3.0).
 - [PawnIO](https://pawnio.eu) by namazso — the MSR/SMN driver and the `IntelMSR`/`AMDFamily17` modules embedded in `assets/pawnio` (driver GPL-2.0, modules LGPL-2.1, see `assets/pawnio/COPYING.LGPL-2.1`).
 - [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor), [Solaar](https://github.com/pwr-Solaar/Solaar), [HeadsetControl](https://github.com/Sapd/HeadsetControl), [MchoseBatteryTray](https://github.com/HifumiDaisuki01/MchoseBatteryTray), [OpenRazer](https://github.com/openrazer/openrazer), [rivalcfg](https://github.com/flozz/rivalcfg), [OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub), [Joule](https://github.com/DillanCidral/Joule), [TrafficMonitor](https://github.com/zhongyang219/TrafficMonitor) — protocol research, hardware validation and the taskbar placement technique.
 
 Not affiliated with or endorsed by Logitech, Razer, Corsair, SteelSeries, MCHOSE, Delux, Compx, Redragon, Pulsar, Fallen, Sony, Apple, NVIDIA or Microsoft. All trademarks belong to their owners.
 
-## License
+## Licence
 
-This program is free software: you can redistribute it and/or modify it under the terms of the
-[GNU General Public License version 3](LICENSE) as published by the Free Software Foundation.
+This program is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License version 3](LICENSE) as published by the Free Software Foundation.
 
-It is distributed in the hope that it will be useful, but **without any warranty**; without even
-the implied warranty of merchantability or fitness for a particular purpose. See the LICENSE file
-for details.
+It is distributed in the hope that it will be useful, but **without any warranty**; without even the implied warranty of merchantability or fitness for a particular purpose. See the LICENSE file for details.

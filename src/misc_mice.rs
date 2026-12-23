@@ -39,7 +39,7 @@ impl MiscMice {
     }
 
     fn motospeed(&mut self, api: &HidApi, out: &mut Vec<Observation>) {
-        for &pid in &[0xFFE0u16, 0xFFF2, 0xFFF1] {
+        for &pid in &[0xFFE0u16, 0xFFE1, 0xFFE5, 0xFFE6, 0xFFE7, 0xFFF2, 0xFFF1] {
             for info in api.device_list().filter(|d| {
                 d.vendor_id() == 0x0BDA && d.product_id() == pid && d.interface_number() == 4
             }) {
@@ -59,12 +59,21 @@ impl MiscMice {
                     return;
                 }
                 if let Some((raw, charging)) = motospeed_query(&dev) {
+                    let level = raw & 0x7F;
+                    if matches!(pid, 0xFFE6 | 0xFFE7) && !(1..=100).contains(&level) {
+                        continue;
+                    }
+                    let name = match pid {
+                        0xFFE6 => "L7 Mix 8K",
+                        0xFFE7 => "AGM535R",
+                        _ => "Motospeed X6",
+                    };
                     self.motospeed_seen = true;
                     out.push(Observation {
                         id: format!("motospeed:{pid:04x}"),
-                        name: Some("Motospeed X6".into()),
+                        name: Some(name.into()),
                         kind: Some(Kind::Mouse),
-                        state: State::Battery { percent: raw & 0x7F, charging },
+                        state: State::Battery { percent: level, charging },
                     });
                     return;
                 }

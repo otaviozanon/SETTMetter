@@ -51,7 +51,7 @@ struct Model {
 
 const MODELS: &[Model] = &[
     // Cloud III Wireless: report 0x66, 62-byte reports.
-    Model { vid: 0x03F0, pids: &[0x0FCC, 0x05B7, 0x0C9D], accept: cloud3_accept, name: cloud3_name, kind: Kind::Headset, poll: cloud3 },
+    Model { vid: 0x03F0, pids: &[0x0FCC, 0x05B7, 0x0C9D, 0x0AC1], accept: cloud3_accept, name: cloud3_name, kind: Kind::Headset, poll: cloud3 },
     // Cloud II Core Wireless: same protocol, 64-byte reports (HyperHeadset).
     Model { vid: 0x03F0, pids: &[0x069F, 0x0995], accept: cloud3_core_accept, name: cloud3_name, kind: Kind::Headset, poll: cloud3 },
     // Cloud III S Wireless: report 0x0C on the 64/64-byte collection.
@@ -65,7 +65,7 @@ const MODELS: &[Model] = &[
     Model { vid: 0x03F0, pids: &[0x098D], accept: alpha_accept, name: alpha_name, kind: Kind::Headset, poll: cloud_alpha },
     Model { vid: 0x03F0, pids: &[0x08BE], accept: alpha2_accept, name: alpha2_name, kind: Kind::Headset, poll: cloud_alpha2 },
     Model { vid: 0x03F0, pids: &[0x028E, 0x048E], accept: haste_accept, name: haste_name, kind: Kind::Mouse, poll: haste_original },
-    Model { vid: 0x03F0, pids: &[0x0AB5, 0x0D97, 0x0F98, 0x0DA0], accept: haste2_accept, name: haste2_name, kind: Kind::Mouse, poll: haste_wireless },
+    Model { vid: 0x03F0, pids: &[0x0AB5, 0x0D97, 0x0F98, 0x0DA0, 0x0CBD], accept: haste2_accept, name: haste2_name, kind: Kind::Mouse, poll: haste_wireless },
     Model { vid: 0x0951, pids: &[0x16E1], accept: dart_accept, name: dart_name, kind: Kind::Mouse, poll: pulsefire_dart },
     Model { vid: 0x0951, pids: &[0x16C4, 0x1723, 0x1749], accept: cloud_flight_accept, name: cloud_flight_name, kind: Kind::Headset, poll: cloud_flight },
     Model { vid: 0x03F0, pids: &[0x0E90], accept: cloud_flight_accept, name: cloud_flight_name, kind: Kind::Headset, poll: cloud_flight },
@@ -182,6 +182,8 @@ fn stinger_accept(info: &DeviceInfo, desc: &[u8]) -> bool {
 fn cloud3_name(pid: u16) -> &'static str {
     if matches!(pid, 0x069F | 0x0995) {
         "HyperX Cloud II Core Wireless"
+    } else if pid == 0x0AC1 {
+        "HyperX Cloud Flight 2 Wireless"
     } else {
         "HyperX Cloud III Wireless"
     }
@@ -215,6 +217,7 @@ fn haste2_name(pid: u16) -> &'static str {
     match pid {
         0x0AB5 => "HyperX Pulsefire Haste 2 Core Wireless",
         0x0DA0 => "HyperX Pulsefire Haste 2 Mini",
+        0x0CBD => "HyperX Pulsefire Haste 2 Pro",
         _ => "HyperX Pulsefire Haste 2 Wireless",
     }
 }

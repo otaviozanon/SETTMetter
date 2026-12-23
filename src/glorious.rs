@@ -50,6 +50,13 @@ const MODELS: &[Model] = &[
     Model { vid: 0x258A, pid: 0x2033, source: "glorious", name: "Glorious Model O 2 Wireless", cable: false },
     Model { vid: 0x3770, pid: 0x0136, source: "hitscan", name: "Hitscan Hyperlight X", cable: true },
     Model { vid: 0x3770, pid: 0x0194, source: "hitscan", name: "Hitscan Hyperlight N", cable: true },
+    Model { vid: 0x36A7, pid: 0xA864, source: "wlmouse", name: "WLMouse HUAN", cable: true },
+    Model { vid: 0x36A7, pid: 0xA859, source: "wlmouse", name: "WLMouse HUAN M", cable: true },
+    Model { vid: 0x36A7, pid: 0xA873, source: "wlmouse", name: "WLMouse STRIDER", cable: true },
+    Model { vid: 0x36A7, pid: 0xA881, source: "wlmouse", name: "WLMouse Beast MAX", cable: true },
+    Model { vid: 0x36A7, pid: 0xA875, source: "wlmouse", name: "WLMouse YING", cable: true },
+    Model { vid: 0x36A7, pid: 0xA863, source: "wlmouse", name: "WLMouse HUAN", cable: false },
+    Model { vid: 0x36A7, pid: 0xA872, source: "wlmouse", name: "WLMouse STRIDER", cable: false },
     Model { vid: 0x36A7, pid: 0xA874, source: "wlmouse", name: "WLMouse YING", cable: false },
     // WLMouse family: cables first, then their receivers.
     Model { vid: 0x36A7, pid: 0xA879, source: "wlmouse", name: "WLMouse Sword X 8K", cable: true },

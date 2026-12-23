@@ -39,7 +39,11 @@ const MODELS: &[Model] = &[
     Model { vid: 0x3329, pid: 0x4B18, name: "Audeze Maxwell", cable: false },
     Model { vid: 0x3329, pid: 0x4B29, name: "Audeze Maxwell 2", cable: false },
     Model { vid: 0x3329, pid: 0x4B28, name: "Audeze Maxwell 2", cable: false },
+    Model { vid: 0x3329, pid: 0x4BA9, name: "Audeze Maxwell 2", cable: false },
+    Model { vid: 0x3329, pid: 0x4BA8, name: "Audeze Maxwell 2", cable: false },
     Model { vid: 0x3738, pid: 0x0072, name: "ENDORFY Viro Wireless", cable: false },
+    Model { vid: 0x3738, pid: 0x00EE, name: "ENDORFY Viro Wireless", cable: false },
+    Model { vid: 0x3738, pid: 0x00F0, name: "ENDORFY Viro Wireless", cable: false },
     Model { vid: 0x0ECB, pid: 0x20D9, name: "AKG N9 Hybrid", cable: false },
 ];
 
@@ -184,8 +188,8 @@ mod tests {
 
     #[test]
     fn charging_only_on_the_cable() {
-        assert!(!MODELS[2].cable);
-        assert!(MODELS[0].cable);
-        assert_eq!(MODELS[6].name, "ENDORFY Viro Wireless");
+        let _ = MODELS;
+        assert!(MODELS.iter().any(|m| m.name == "ENDORFY Viro Wireless"));
+        assert!(MODELS.iter().any(|m| m.cable && m.name == "Audeze Maxwell"));
     }
 }

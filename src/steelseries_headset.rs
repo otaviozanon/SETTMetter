@@ -55,6 +55,7 @@ const PIDS: &[u16] = &[
     0x12E0, 0x225D, // Nova Pro Wireless
     0x220E, 0x2212, 0x2216, 0x2236, 0x2269, 0x226D, 0x230A, 0x2202, 0x22A1, 0x227E,
     0x2206, 0x2258, 0x229E, 0x22AD, 0x223A, 0x22A9, 0x227A, 0x22A4, 0x22A5, 0x220A, 0x22A7,
+    0x2255, 0x2264, 0x22AB,
 ];
 
 fn accepts(pid: u16, d: &hidapi::DeviceInfo) -> bool {
@@ -77,6 +78,7 @@ fn name(pid: u16) -> &'static str {
         0x1290 => "SteelSeries Arctis Pro Wireless",
         0x12E0 | 0x225D => "SteelSeries Arctis Nova Pro Wireless",
         0x2269 | 0x226D => "SteelSeries Arctis Nova 3P Wireless",
+        0x2255 | 0x2264 => "SteelSeries Arctis Nova 5X",
         0x230A => "SteelSeries Arctis GameBuds",
         0x220E | 0x2212 | 0x2216 | 0x2236 => "SteelSeries Arctis 7+",
         _ => "SteelSeries Arctis Nova 7",
@@ -153,7 +155,7 @@ fn nova_family(dev: &HidDevice, desc: &[u8], pid: u16) -> Option<State> {
     if matches!(pid, 0x220E | 0x2212 | 0x2216 | 0x2236) {
         return Some(State::Battery { percent: map(r[2], 0, 4), charging: r[3] == 0x01 });
     }
-    if matches!(pid, 0x2269 | 0x226D) {
+    if matches!(pid, 0x2269 | 0x226D | 0x2255 | 0x2264) {
         return Some(State::Battery { percent: r[3].min(100), charging: r[4] == 0x01 });
     }
     if pid == 0x230A {

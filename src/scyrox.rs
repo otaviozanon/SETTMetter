@@ -22,7 +22,14 @@ use hidapi::{HidApi, HidDevice};
 use std::time::{Duration, Instant};
 
 const VID: u16 = 0x395A;
-const V12M_RECEIVER: u16 = 0x0006;
+const MODELS: &[(u16, &str)] = &[
+    (0x0006, "Scyrox V12M"),
+    // Other V12 receivers use the same profile stream; replies other than the active profile
+    // frame are ignored (device requests, hardware untested).
+    (0x000A, "Scyrox V12M Ultra"),
+    (0x0008, "Scyrox V12L Ultra"),
+    (0x0004, "Scyrox V12L"),
+];
 const REPORT_ID: u8 = 0x08;
 const READ_PROFILES: u8 = 0x01;
 const LEN: usize = 64;
@@ -31,40 +38,46 @@ const WAIT: Duration = Duration::from_millis(1500);
 #[derive(Default)]
 pub struct Scyrox {
     /// Answered once, so a sleeping mouse keeps its row instead of disappearing.
-    seen: bool,
+    seen: std::collections::HashSet<String>,
 }
 
 impl Scyrox {
     pub fn scan(&mut self, api: &HidApi) -> Vec<Observation> {
-        let key = format!("scyrox:{V12M_RECEIVER:04x}");
-        for info in api.device_list().filter(|d| {
-            d.vendor_id() == VID && d.product_id() == V12M_RECEIVER && d.usage_page() == 0xFF00 && d.usage() == 0x0002
-        }) {
-            let Ok(dev) = api.open_path(info.path()) else { continue };
-            let Some(desc) = probe::descriptor(&dev) else { continue };
-            if probe::output_len(&desc, REPORT_ID) != Some(LEN) || probe::input_len(&desc, REPORT_ID) != Some(LEN) {
-                continue;
-            }
-            match read_battery(&dev) {
-                // No valid reply: the mouse is asleep or off.
-                Ok(None) => {}
-                Ok(Some(percent)) => {
-                    self.seen = true;
-                    diag::event(&key, format!("battery {percent}% via profiles"));
-                    return vec![observation(&key, State::Battery { percent, charging: false })];
+        let mut out = Vec::new();
+        for &(pid, name) in MODELS {
+            let key = format!("scyrox:{pid:04x}");
+            let mut answered = false;
+            for info in api.device_list().filter(|d| {
+                d.vendor_id() == VID && d.product_id() == pid && d.usage_page() == 0xFF00 && d.usage() == 0x0002
+            }) {
+                let Ok(dev) = api.open_path(info.path()) else { continue };
+                let Some(desc) = probe::descriptor(&dev) else { continue };
+                if probe::output_len(&desc, REPORT_ID) != Some(LEN) || probe::input_len(&desc, REPORT_ID) != Some(LEN) {
+                    continue;
                 }
-                Err(e) => diag::event(&key, format!("i/o failed: {e}")),
+                match read_battery(&dev) {
+                    // No valid reply: the mouse is asleep or off.
+                    Ok(None) => {}
+                    Ok(Some(percent)) => {
+                        self.seen.insert(key.clone());
+                        diag::event(&key, format!("battery {percent}% via profiles"));
+                        out.push(observation(&key, name, State::Battery { percent, charging: false }));
+                        answered = true;
+                        break;
+                    }
+                    Err(e) => diag::event(&key, format!("i/o failed: {e}")),
+                }
+            }
+            if !answered && self.seen.contains(&key) {
+                out.push(observation(&key, name, State::Unreachable));
             }
         }
-        if self.seen {
-            return vec![observation(&key, State::Unreachable)];
-        }
-        Vec::new()
+        out
     }
 }
 
-fn observation(key: &str, state: State) -> Observation {
-    Observation { id: key.into(), name: Some("Scyrox V12M".into()), kind: Some(Kind::Mouse), state }
+fn observation(key: &str, name: &str, state: State) -> Observation {
+    Observation { id: key.into(), name: Some(name.into()), kind: Some(Kind::Mouse), state }
 }
 
 fn read_battery(dev: &HidDevice) -> hidapi::HidResult<Option<u8>> {

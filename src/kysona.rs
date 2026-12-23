@@ -39,7 +39,7 @@ impl Kysona {
 
         for info in api.device_list() {
             let (vid, pid) = (info.vendor_id(), info.product_id());
-            if !VIDS.contains(&vid) || excluded(vid, pid) || !done.insert((vid, pid)) {
+            if !VIDS.contains(&vid) || excluded(vid, pid) || crate::known_receivers::covers(vid, pid) || !done.insert((vid, pid)) {
                 continue;
             }
             let mut candidates: Vec<_> =

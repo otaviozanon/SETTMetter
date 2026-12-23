@@ -26,8 +26,27 @@ const LEN: usize = 64;
 const REPORT_ID: u8 = 0x04;
 const STATUS: u8 = 0x1A;
 
-/// Cable first: the keyboard is awake and powered then, even if the dongle is still attached.
-const MODELS: &[(u16, &str)] = &[(0x00E3, "USB cable"), (0x00EA, "2.4 GHz receiver")];
+struct KeyboardModel {
+    pid: u16,
+    cable: u16,
+    name: &'static str,
+}
+
+/// Cable before the receiver, so a wired keyboard answers first.
+const MODELS: &[KeyboardModel] = &[
+    KeyboardModel { pid: 0x00EA, cable: 0x00E3, name: "CHERRY MX 3.0S Wireless" },
+    KeyboardModel { pid: 0x01E4, cable: 0, name: "CHERRY PIXIU 75" },
+    KeyboardModel { pid: 0x01F9, cable: 0, name: "CHERRY PIXIU 75 Pokemon" },
+    KeyboardModel { pid: 0x01E8, cable: 0, name: "CHERRY PIXIU 98" },
+    KeyboardModel { pid: 0x01DB, cable: 0x01DA, name: "CHERRY MX 8.3" },
+    KeyboardModel { pid: 0x00EC, cable: 0x00E5, name: "CHERRY MX 8.2 TKL Wireless" },
+    KeyboardModel { pid: 0x01C3, cable: 0x01C2, name: "CHERRY MX 8.2 Xaga TKL Wireless" },
+    KeyboardModel { pid: 0x01AC, cable: 0, name: "CHERRY MX 2.0S Wireless" },
+    KeyboardModel { pid: 0x01E0, cable: 0, name: "CHERRY MX 2.0S Pro" },
+    KeyboardModel { pid: 0x01CF, cable: 0x01CE, name: "CHERRY MX 3.0S Pokemon" },
+    KeyboardModel { pid: 0x0305, cable: 0, name: "CHERRY MX 3.0S Pro RGB Wireless" },
+    KeyboardModel { pid: 0x01F1, cable: 0, name: "CHERRY MX 10.1" },
+];
 
 #[derive(Default)]
 pub struct Cherry;
@@ -35,61 +54,60 @@ pub struct Cherry;
 impl Cherry {
     pub fn scan(&mut self, api: &HidApi) -> Vec<Observation> {
         let mut out = Vec::new();
-        let mut found = false;
-        for (pid, _) in MODELS {
-            let infos: Vec<_> = api
-                .device_list()
-                .filter(|d| {
-                    d.vendor_id() == VID && d.product_id() == *pid && d.usage_page() == PAGE && d.usage() == USAGE
-                })
-                .collect();
-            if infos.is_empty() {
-                continue;
-            }
-            found = true;
-            for info in infos {
-                let Ok(dev) = api.open_path(info.path()) else { continue };
-                let Some(desc) = probe::descriptor(&dev) else { continue };
-                if probe::input_len(&desc, REPORT_ID) != Some(LEN) || probe::output_len(&desc, REPORT_ID) != Some(LEN) {
+        for model in MODELS {
+            let key = format!("cherry:046a:{:04x}", model.pid);
+            let pids: [u16; 2] = if model.cable != 0 { [model.cable, model.pid] } else { [model.pid, 0] };
+            let mut present = false;
+            let mut answered = false;
+            for pid in pids.into_iter().filter(|p| *p != 0) {
+                let infos: Vec<_> = api
+                    .device_list()
+                    .filter(|d| {
+                        d.vendor_id() == VID && d.product_id() == pid && d.usage_page() == PAGE && d.usage() == USAGE
+                    })
+                    .collect();
+                if infos.is_empty() {
                     continue;
                 }
-                match query_keyboard(&dev) {
-                    Ok(Some(reply)) if reply[8] <= 100 => {
-                        let percent = reply[8];
-                        let charging = reply[9] != 0;
-                        diag::event("cherry:046a:00ea", format!("battery via report 04 ({percent}%)"));
-                        out.push(Observation {
-                            id: "cherry:046a:00ea".into(),
-                            name: Some("CHERRY MX 3.0S Wireless".into()),
-                            kind: Some(Kind::Keyboard),
-                            state: State::Battery { percent, charging },
-                        });
-                        xtrfy(api, &mut out);
-                        return out;
+                present = true;
+                for info in infos {
+                    let Ok(dev) = api.open_path(info.path()) else { continue };
+                    let Some(desc) = probe::descriptor(&dev) else { continue };
+                    if probe::input_len(&desc, REPORT_ID) != Some(LEN) || probe::output_len(&desc, REPORT_ID) != Some(LEN) {
+                        continue;
                     }
-                    Ok(Some(_)) => {
-                        // Answered without a usable level: keep the last reading, dimmed.
-                        out.push(Observation {
-                            id: "cherry:046a:00ea".into(),
-                            name: Some("CHERRY MX 3.0S Wireless".into()),
-                            kind: Some(Kind::Keyboard),
-                            state: State::Unreachable,
-                        });
-                        xtrfy(api, &mut out);
-                        return out;
+                    match query_keyboard(&dev) {
+                        Ok(Some(reply)) if reply[8] <= 100 => {
+                            let percent = reply[8];
+                            let charging = reply[9] != 0;
+                            diag::event(&key, format!("battery via report 04 ({percent}%)"));
+                            out.push(Observation {
+                                id: key.clone(),
+                                name: Some(model.name.into()),
+                                kind: Some(Kind::Keyboard),
+                                state: State::Battery { percent, charging },
+                            });
+                            answered = true;
+                            break;
+                        }
+                        Ok(Some(_)) => {}
+                        Ok(None) => {}
+                        Err(e) => diag::event(&key, format!("i/o failed: {e}")),
                     }
-                    Ok(None) => {}
-                    Err(e) => diag::event("cherry:046a:00ea", format!("i/o failed: {e}")),
+                }
+                if answered {
+                    break;
                 }
             }
-        }
-        if found {
-            out.push(Observation {
-                id: "cherry:046a:00ea".into(),
-                name: Some("CHERRY MX 3.0S Wireless".into()),
-                kind: Some(Kind::Keyboard),
-                state: State::Unreachable,
-            });
+            if present && !answered {
+                // Answered without a usable level (or asleep): keep the last reading, dimmed.
+                out.push(Observation {
+                    id: key,
+                    name: Some(model.name.into()),
+                    kind: Some(Kind::Keyboard),
+                    state: State::Unreachable,
+                });
+            }
         }
         xtrfy(api, &mut out);
         out

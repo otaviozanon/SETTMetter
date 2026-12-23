@@ -9,7 +9,14 @@ use hidapi::{HidApi, HidDevice};
 use std::time::{Duration, Instant};
 
 const VID: u16 = 0x3837;
-const PID: u16 = 0x3033;
+/// (pid, fallback name, cable)
+const TARGETS: &[(u16, &str, bool)] = &[
+    (0x3033, "MCHOSE keyboard", false),
+    (0x300D, "MCHOSE Mix 87-III", false),
+    (0x2015, "MCHOSE G87 V2", true),
+    (0x2020, "MCHOSE K99 V3", true),
+    (0x2021, "MCHOSE G75 V2", true),
+];
 const LEN: usize = 65;
 const FLAG: u8 = 0x55;
 const CMD: u8 = 0x05;
@@ -18,46 +25,59 @@ const BATTERY: usize = 32;
 const ASK_EVERY: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
-pub struct MchoseKeyboard {
+struct KbState {
     last: Option<(u8, bool)>,
     next: Option<Instant>,
 }
 
+#[derive(Default)]
+pub struct MchoseKeyboard {
+    states: std::collections::HashMap<u16, KbState>,
+}
+
 impl MchoseKeyboard {
     pub fn scan(&mut self, api: &HidApi) -> Vec<Observation> {
-        let infos: Vec<_> = api
-            .device_list()
-            .filter(|d| {
-                d.vendor_id() == VID
-                    && d.product_id() == PID
-                    && ((d.usage_page() == 0x0001 && d.usage() == 0x0000)
-                        || (d.usage_page() == 0xFF31 && d.usage() == 0x0074))
-            })
-            .collect();
-        let Some(first) = infos.first() else { return Vec::new() };
-        let ask = self.next.is_none_or(|at| Instant::now() >= at);
-        if ask {
-            for info in &infos {
-                let Some(dev) = api.open_path(info.path()).ok() else { continue };
-                let Some(desc) = probe::descriptor(&dev) else { continue };
-                if probe::output_len(&desc, 0).unwrap_or(0) < 64 || probe::input_len(&desc, 0).unwrap_or(0) < 64 {
-                    continue;
-                }
-                if let Some(read) = query(&dev) {
-                    self.last = Some(read);
-                    break;
-                }
+        let mut out = Vec::new();
+        for &(pid, fallback, _cable) in TARGETS {
+            let infos: Vec<_> = api
+                .device_list()
+                .filter(|d| {
+                    d.vendor_id() == VID
+                        && d.product_id() == pid
+                        && ((d.usage_page() == 0x0001 && d.usage() == 0x0000)
+                            || (d.usage_page() == 0xFF31 && d.usage() == 0x0074))
+                })
+                .collect();
+            if infos.is_empty() {
+                self.states.remove(&pid);
+                continue;
             }
-            self.next = Some(Instant::now() + ASK_EVERY);
+            let st = self.states.entry(pid).or_default();
+            let ask = st.next.is_none_or(|at| Instant::now() >= at);
+            if ask {
+                for info in &infos {
+                    let Some(dev) = api.open_path(info.path()).ok() else { continue };
+                    let Some(desc) = probe::descriptor(&dev) else { continue };
+                    if probe::output_len(&desc, 0).unwrap_or(0) < 64 || probe::input_len(&desc, 0).unwrap_or(0) < 64 {
+                        continue;
+                    }
+                    if let Some(read) = query(&dev) {
+                        st.last = Some(read);
+                        break;
+                    }
+                }
+                st.next = Some(Instant::now() + ASK_EVERY);
+            }
+            let Some((percent, charging)) = st.last else { continue };
+            let product = infos[0].product_string().unwrap_or("").trim().strip_suffix(" 2.4G").unwrap_or(infos[0].product_string().unwrap_or("")).trim();
+            out.push(Observation {
+                id: format!("mchose:3837:{pid:04x}"),
+                name: Some(if product.is_empty() { fallback.into() } else { product.into() }),
+                kind: Some(Kind::Keyboard),
+                state: State::Battery { percent, charging },
+            });
         }
-        let Some((percent, charging)) = self.last else { return Vec::new() };
-        let name = first.product_string().unwrap_or("").trim().strip_suffix(" 2.4G").unwrap_or(first.product_string().unwrap_or("")).trim();
-        vec![Observation {
-            id: "mchose:3837:3033".into(),
-            name: Some(if name.is_empty() { "MCHOSE keyboard".into() } else { name.into() }),
-            kind: Some(Kind::Keyboard),
-            state: State::Battery { percent, charging },
-        }]
+        out
     }
 }
 

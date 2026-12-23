@@ -776,6 +776,7 @@ impl AppState {
         self.devices.iter().filter(move |d| d.flow == flow)
     }
 
+    #[allow(dead_code)]
     pub fn filtered_devices(&self, flow: DeviceFlow, query: &str) -> Vec<&AudioDevice> {
         let needle = query.trim().to_ascii_lowercase();
         let mut devices: Vec<&AudioDevice> = self
@@ -886,6 +887,7 @@ impl AppState {
         }
     }
 
+    #[allow(dead_code)]
     pub fn active_profile(&self) -> Option<&AudioProfile> {
         let id = self.active_profile_id.as_deref()?;
         self.profiles.iter().find(|p| p.id == id)

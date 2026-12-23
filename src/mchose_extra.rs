@@ -100,42 +100,49 @@ impl MchoseExtra {
     }
 
     fn v9pro2(&mut self, api: &HidApi, out: &mut Vec<Observation>) {
-        for info in api.device_list().filter(|d| {
-            d.vendor_id() == MCHOSE_VID && d.product_id() == 0x6011 && d.usage_page() == 0xFF07 && d.usage() == 0x0222
-        }) {
-            let Some(dev) = api.open_path(info.path()).ok() else { continue };
-            let Some(desc) = probe::descriptor(&dev) else { continue };
-            let Some(out_len) = probe::output_len(&desc, 0x55) else { continue };
-            if out_len < 8 {
-                continue;
-            }
-            match v9_query(&dev, out_len) {
-                Some(Some((percent, charging))) => {
-                    self.seen.insert("mchose:6011".into());
-                    out.push(Observation {
-                        id: "mchose:6011".into(),
-                        name: Some("MCHOSE V9 Pro 2".into()),
-                        kind: Some(Kind::Headset),
-                        state: State::Battery { percent, charging },
-                    });
+        for &(pid, key, fallback) in &[
+            (0x6011u16, "mchose:6011", "MCHOSE V9 Pro 2"),
+            (0x6013, "mchose:r9", "MCHOSE R9"),
+        ] {
+            for info in api.device_list().filter(|d| {
+                d.vendor_id() == MCHOSE_VID && d.product_id() == pid && d.usage_page() == 0xFF07 && d.usage() == 0x0222
+            }) {
+                let Some(dev) = api.open_path(info.path()).ok() else { continue };
+                let Some(desc) = probe::descriptor(&dev) else { continue };
+                let Some(out_len) = probe::output_len(&desc, 0x55) else { continue };
+                if out_len < 8 {
+                    continue;
                 }
-                Some(None) => {
-                    if self.seen.contains("mchose:6011") {
+                let product = info.product_string().unwrap_or("").trim().to_string();
+                let name = if product.is_empty() { fallback } else { product.as_str() };
+                match v9_query(&dev, out_len) {
+                    Some(Some((percent, charging))) => {
+                        self.seen.insert(key.into());
                         out.push(Observation {
-                            id: "mchose:6011".into(),
-                            name: Some("MCHOSE V9 Pro 2".into()),
+                            id: key.into(),
+                            name: Some(name.into()),
                             kind: Some(Kind::Headset),
-                            state: State::Unreachable,
+                            state: State::Battery { percent, charging },
                         });
                     }
+                    Some(None) => {
+                        if self.seen.contains(key) {
+                            out.push(Observation {
+                                id: key.into(),
+                                name: Some(name.into()),
+                                kind: Some(Kind::Headset),
+                                state: State::Unreachable,
+                            });
+                        }
+                    }
+                    None => {}
                 }
-                None => {}
             }
         }
     }
 
     fn modern(&mut self, api: &HidApi, out: &mut Vec<Observation>) {
-        for &pid in &[0x1014u16, 0x1018, 0x1016, 0x102C, 0x102D, 0x4028] {
+        for &pid in &[0x1014u16, 0x1018, 0x1016, 0x102C, 0x102D, 0x4028, 0x101D, 0x4031] {
             for info in api.device_list().filter(|d| {
                 d.vendor_id() == MCHOSE_VID
                     && d.product_id() == pid

@@ -11,20 +11,20 @@ mod settings_ui;
 mod tray;
 
 use crate::device::{Reading, Status, Tracker};
-use crate::flyout;
 use crate::{
     airpods, airoha, akko, alienware, arbiter, armorx, areson, astro, asus, asus_rog, atk_bitmouse, atk_mercury, atk_serial,
     aula_headset, aula_keyboard, aula_mouse, barracuda_pro,
     bluetooth, cherry, chimera, coolermaster, corsair, corsair_compx, corsair_slipstream, crociris, dareu, darkrim,
     darmoshark, delux, device, diag, eightbitdo, endgame, evision, eweadn, fastpair, finalmouse, fractal, galaxy_buds,
-    gamepads, gamesir_ble, gamesir_sapjoy, glorious, hyperx, jabra, jbl, jbl_speaker,
-    headsetcontrol, hid_battery, history, init_com, keychron, kysona, lamzu, logitech, logitech_g435,
+    gamebooster, gamepads, gamesir_ble, gamesir_sapjoy, glorious, hyperx, ikf, jabra, jbl, jbl_speaker,
+    headsetcontrol, hid_battery, history, init_com, keychron, known_receivers, kysona, lamzu, logitech, logitech_g435,
+    overlay,
     logitech_g435_jieli, logitech_g735, machenike, maono, marshall, mchose, mchose_extra, mchose_keyboard, mchose_mouse, misc_mice, misc_mice_extra, moondrop, msi, niceboy, ninjutso,
     nothing_ear, notify, nuphy, nuphy_halo96, nzxt, phonelink, piao, plantronics, playstation, playstation_link, pressplay, pulsar, raigor, rapoo, rawm, razer,
-    razer_headset, render, roccat, royal_kludge, royuan, scyrox, semico, settings, sinowealth, sonix, sony_headphones, sony_inzone, sony_inzone_serial, soundcore, sprime,
+    razer_headset, render, roccat, royal_kludge, royuan, scyrox, scuf, semico, settings, sinowealth, sonix, sony_headphones, sony_inzone, sony_inzone_serial, soundcore, sprime,
     steelseries, steelseries_elite, steelseries_headset, steam_controller, switch_pro, sysmonitor, turtlebeach,
     update, vaxee, vgn, vgn_client, via_dongle, wide, wobkey, xbox, zebronics, zenith,
-    zowie,
+    zhuaudio, zowie,
 };
 use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
@@ -51,6 +51,7 @@ const WM_APP_EXIT: u32 = WM_APP + 3;
 /// Opens the custom settings window (right-click on the widget or the fallback tray icon).
 const WM_APP_SETTINGS: u32 = WM_APP + 4;
 const TIMER_PLACE: usize = 1;
+const TIMER_OVERLAY: usize = 2;
 /// WM_POWERBROADCAST: resumed from sleep/hibernate.
 const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
 /// Win11 secondary taskbars draw the clock with no HWND and have no TrayNotifyWnd, so the
@@ -81,9 +82,7 @@ struct App {
     layout: Option<render::Layout>,
     /// Clickable rect of the microphone segment from the last render, in widget coordinates.
     mic: Option<(i32, i32, i32, i32)>,
-    /// Created once the audio engine is up; lives on this thread like the rest of the UI.
-    flyout: Option<flyout::FlyoutController>,
-    /// The custom settings window; recreated on demand, destroyed when it loses focus.
+    /// The main window; recreated on demand, kept across focus changes.
     settings: Option<settings_ui::SettingsWindow>,
 }
 
@@ -98,7 +97,6 @@ thread_local! {
             size: (0, 0),
             layout: None,
             mic: None,
-            flyout: None,
             settings: None,
         })
     };
@@ -151,9 +149,6 @@ pub fn run() {
         let _ = WAKE.set(tx);
         let controller_addr = controller as usize;
         crate::audio::start(controller_addr as isize);
-        if let Some(engine) = crate::audio::engine() {
-            with(|a| a.flyout = Some(flyout::FlyoutController::new(engine, controller as isize)));
-        }
         if settings::mute_shortcut().is_some() {
             crate::hotkey::install(controller as isize);
         }
@@ -164,8 +159,10 @@ pub fn run() {
         // Checks start after the device sources settle, then repeat hourly.
         update::start();
 
+        overlay::init(hinst);
         ensure_widget();
         SetTimer(controller, TIMER_PLACE, 1000, None);
+        SetTimer(controller, TIMER_OVERLAY, 500, None);
 
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -248,7 +245,7 @@ fn worker(controller: usize, rx: Receiver<()>) {
     let mut misc_mice_extra = misc_mice_extra::MiscMiceExtra::default();
     let mut fantech_extra = misc_mice_extra::FantechExtra::default();
     let mut armorx = armorx::Armorx::default();
-    let mut atk_serial = atk_serial::AtkSerial;
+    let mut atk_serial = atk_serial::AtkSerial::default();
     let mut nuphy_halo96 = nuphy_halo96::NuphyHalo96::default();
     let mut coolermaster = coolermaster::CoolerMaster::default();
     let mut zowie = zowie::Zowie::default();
@@ -259,6 +256,7 @@ fn worker(controller: usize, rx: Receiver<()>) {
     let mut royuan = royuan::Royuan::default();
     let mut dareu = dareu::Dareu;
     let mut keychron = keychron::Keychron;
+    let mut known_receivers = known_receivers::KnownReceivers::default();
     let mut cherry = cherry::Cherry;
     let mut wobkey = wobkey::Wobkey::default();
     let mut nuphy = nuphy::Nuphy::default();
@@ -268,7 +266,11 @@ fn worker(controller: usize, rx: Receiver<()>) {
     let mut chimera = chimera::Chimera::default();
     let mut darmoshark = darmoshark::Darmoshark::default();
     let mut fractal = fractal::Fractal::default();
+    let mut gamebooster = gamebooster::Gamebooster::default();
     let mut gamepads = gamepads::Gamepads::default();
+    let mut zhuaudio = zhuaudio::Zhuaudio::default();
+    let mut scuf = scuf::Scuf::default();
+    let mut ikf = ikf::Ikf::default();
     let mut gamesir_sapjoy = gamesir_sapjoy::GameSirSapjoy::default();
     let mut gamesir_ble = gamesir_ble::GameSirBle::default();
     let mut rapoo = rapoo::Rapoo::default();
@@ -370,6 +372,7 @@ fn worker(controller: usize, rx: Receiver<()>) {
         obs.extend(royuan.scan(&api));
         obs.extend(dareu.scan(&api));
         obs.extend(keychron.scan(&api));
+        obs.extend(known_receivers.scan(&api));
         obs.extend(cherry.scan(&api));
         obs.extend(wobkey.scan(&api));
         obs.extend(nuphy.scan(&api));
@@ -379,6 +382,7 @@ fn worker(controller: usize, rx: Receiver<()>) {
         obs.extend(chimera.scan(&api));
         obs.extend(darmoshark.scan(&api));
         obs.extend(fractal.scan(&api));
+        obs.extend(gamebooster.scan(&api));
         obs.extend(gamepads.scan(&api));
         obs.extend(gamesir_sapjoy.scan(&api));
         obs.extend(eightbitdo.scan(&api));
@@ -415,6 +419,7 @@ fn worker(controller: usize, rx: Receiver<()>) {
         obs.extend(mchose_keyboard.scan(&api));
         obs.extend(atk_mercury.scan(&api));
         obs.extend(mchose_mice.scan(&api));
+        obs.extend(zhuaudio.scan(&api));
         obs.extend(corsair.scan(&api));
         obs.extend(corsair_compx.scan(&api));
         obs.extend(razer.scan(&api));
@@ -442,6 +447,8 @@ fn worker(controller: usize, rx: Receiver<()>) {
             obs.extend(jbl.scan(&api));
             obs.extend(moondrop.scan(&api));
             obs.extend(sony_inzone_serial.scan(&api));
+            obs.extend(scuf.scan(&api));
+            obs.extend(ikf.scan(&api));
             last_slow = Some(Instant::now());
         }
         if forced || last_bt.is_none_or(|t| t.elapsed() >= POLL_BLUETOOTH) {
@@ -589,6 +596,7 @@ fn restart(controller: usize) {
 /// Closes the tray icon and both windows, which ends the message loop.
 pub(crate) unsafe fn shutdown(hwnd: HWND) {
     tray::set_tray_icon(false);
+    overlay::shutdown();
     let widget = with(|a| a.widget);
     if !widget.is_null() {
         DestroyWindow(widget);
@@ -799,6 +807,20 @@ unsafe fn redraw() {
         .collect();
     let mut lines: Vec<String> = shown.iter().map(|r| format!("{}: {}", r.name, r.status)).collect();
     let items: Vec<_> = shown.iter().map(|r| (r.kind, r.status)).collect();
+    let overlay_items: Vec<overlay::Item> = shown
+        .iter()
+        .filter_map(|r| match r.status {
+            Status::Battery { percent, charging, .. } => Some(overlay::Item {
+                kind: r.kind,
+                name: r.name.clone(),
+                percent,
+                charging,
+                low: percent <= 20 && !charging,
+            }),
+            Status::NotConnected => None,
+        })
+        .collect();
+    overlay::set_items(overlay_items);
     let sys = sys_snapshot();
     if let Some(s) = &sys {
         if !lines.is_empty() {
@@ -944,16 +966,17 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         }
         WM_APP_AUDIO => {
             redraw();
-            with_flyout(|flyout| flyout.invalidate());
             with_settings(|window| window.invalidate());
         }
         WM_TIMER => {
             ensure_widget();
             place();
+            overlay::tick();
         }
         WM_SETTINGCHANGE => {
             with(|a| a.light = settings::light_theme());
             redraw();
+            overlay::tick();
         }
         WM_DEVICECHANGE => {
             wake();
@@ -993,22 +1016,9 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
     0
 }
 
-/// Opens (or closes) the audio flyout next to the cursor, from a widget click or the menu.
+/// Opens the main window directly on the integrated Audio General page.
 pub(super) fn open_flyout() {
-    let mut point: POINT = unsafe { zeroed() };
-    unsafe { GetCursorPos(&mut point) };
-    // The controller is moved out of `App` for the call: creating/focusing a window dispatches
-    // messages back into our procs, which borrow `App` again.
-    with_flyout(|flyout| flyout.open_or_toggle((point.x, point.y)));
-}
-
-/// Runs `f` on the flyout with `App` not borrowed.
-fn with_flyout(f: impl FnOnce(&mut flyout::FlyoutController)) {
-    let Some(mut controller) = with(|a| a.flyout.take()) else {
-        return;
-    };
-    f(&mut controller);
-    with(|a| a.flyout = Some(controller));
+    settings_ui::open_audio();
 }
 
 /// Runs `f` on the settings window with `App` not borrowed.
@@ -1048,9 +1058,10 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             0
         }
         WM_RBUTTONUP => {
-            // Right click on the mic opens the audio panel; anywhere else, the settings window.
+            // Right click on the mic opens the same main window on Audio General; anywhere
+            // else it opens the settings window.
             if on_mic(lp) {
-                open_flyout();
+                settings_ui::open_audio();
             } else {
                 settings_ui::open();
             }
