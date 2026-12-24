@@ -2,6 +2,7 @@
 //! version, for diagnostics).
 
 use crate::wide;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::Mutex;
@@ -27,6 +28,7 @@ const TASK_NAME: &str = "SETTMetter";
 #[derive(Clone, Default)]
 struct Cache {
     hidden_devices: Vec<String>,
+    device_names: HashMap<String, String>,
     sensor_mask: u32,
     hidden_gpu_sensors: Vec<String>,
     icon_mask: u32,
@@ -53,6 +55,7 @@ fn cache() -> Cache {
     if guard.is_none() {
         *guard = Some(Cache {
             hidden_devices: read_hidden_devices(),
+            device_names: read_device_names(),
             sensor_mask: read_sensor_mask(),
             hidden_gpu_sensors: read_hidden_gpu_sensors(),
             icon_mask: read_icon_mask(),
@@ -336,6 +339,62 @@ pub fn toggle_hidden(id: &str) {
     invalidate_cache();
 }
 
+/// Custom display names the user typed in Devices, keyed by stable device id. Purely display:
+/// the device's own name stays in the tracker, so clearing the rename restores it.
+pub const DEVICE_NAME_MAX: usize = 40;
+
+fn parse_device_names(raw: &str) -> HashMap<String, String> {
+    raw.lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once('\t')?;
+            (!id.is_empty() && !name.is_empty()).then(|| (id.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
+fn format_device_names(names: &HashMap<String, String>) -> String {
+    let mut lines: Vec<String> = names.iter().map(|(id, name)| format!("{id}\t{name}")).collect();
+    lines.sort();
+    lines.join("\n")
+}
+
+fn read_device_names() -> HashMap<String, String> {
+    read_string(APP_KEY, "DeviceNames")
+        .map(|raw| parse_device_names(&raw))
+        .unwrap_or_default()
+}
+
+/// Naming the device's display copy, leaving tracker identities/ids intact.
+pub fn apply_device_names(readings: &mut [crate::device::Reading]) {
+    let names = cache().device_names;
+    if names.is_empty() {
+        return;
+    }
+    for r in readings {
+        if let Some(name) = names.get(&r.id) {
+            r.name = name.clone();
+        }
+    }
+}
+
+/// `None` or blank clears the custom name and falls back to the device's reported name.
+pub fn set_device_name(id: &str, name: Option<&str>) {
+    let cleaned: String = name
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let cleaned = cleaned.trim();
+    let mut names = read_device_names();
+    if cleaned.is_empty() {
+        names.remove(id);
+    } else {
+        names.insert(id.to_string(), cleaned.chars().take(DEVICE_NAME_MAX).collect());
+    }
+    write_string(APP_KEY, "DeviceNames", &format_device_names(&names));
+    invalidate_cache();
+}
+
 /// Bitmask of which system-monitor sensors are shown (see `sysmonitor::ALL_SENSORS` for bits).
 /// All on by default.
 pub fn sensor_mask() -> u32 {
@@ -544,5 +603,19 @@ fn write_dword(key: &str, name: &str, value: u32) {
     let (k, n) = (wide(key), wide(name));
     unsafe {
         RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), REG_DWORD, &value as *const u32 as *const c_void, 4);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_names_round_trip_and_skip_bad_lines() {
+        let mut names = HashMap::new();
+        names.insert("logi:c539:2:01".to_string(), "Mouse da sala".to_string());
+        names.insert("ble:f4ee25".to_string(), "Fone \u{00b7} trabalho".to_string());
+        let raw = format!("{}\nbroken-line\n\tno-id", format_device_names(&names));
+        assert_eq!(parse_device_names(&raw), names);
     }
 }

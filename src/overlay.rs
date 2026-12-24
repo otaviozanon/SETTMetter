@@ -5,7 +5,7 @@
 //!
 //! Settings live under HKCU\Software\SETTMetter (OverlayOn, OverlayCorner, OverlayWhen,
 //! OverlaySize, OverlayOpacity, OverlayHideCapture, OverlayNames, OverlayLowOnly,
-//! OverlayPosition). Ported from Wireless-Device-Battery-Monitor (src/game_overlay.cpp).
+//! OverlayStats, OverlayPosition). Ported from Wireless-Device-Battery-Monitor (src/game_overlay.cpp).
 
 use crate::device::Kind;
 use crate::wide;
@@ -28,6 +28,25 @@ const MOVE_MS: u64 = 20000;
 const PLACE_SCALE: i32 = 10000;
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
 
+pub const STAT_CPU: u32 = 1 << 0;
+pub const STAT_CPU_TEMP: u32 = 1 << 1;
+pub const STAT_GPU: u32 = 1 << 2;
+pub const STAT_GPU_TEMP: u32 = 1 << 3;
+pub const STAT_VRAM: u32 = 1 << 4;
+pub const STAT_RAM: u32 = 1 << 5;
+pub const STAT_SSD_TEMP: u32 = 1 << 6;
+pub const ALL_STATS: u32 = (1 << 7) - 1;
+/// (label, bit) in overlay settings order.
+pub const STAT_NAMES: [(&str, u32); 7] = [
+    ("CPU usage", STAT_CPU),
+    ("CPU temperature", STAT_CPU_TEMP),
+    ("GPU usage", STAT_GPU),
+    ("GPU temperature", STAT_GPU_TEMP),
+    ("VRAM", STAT_VRAM),
+    ("RAM usage", STAT_RAM),
+    ("SSD temperature", STAT_SSD_TEMP),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
     pub on: bool,
@@ -42,6 +61,8 @@ pub struct Settings {
     pub hide_capture: bool,
     pub names: bool,
     pub low_only: bool,
+    /// System-monitor readings to draw under the devices; bits from `STAT_*`.
+    pub stats: u32,
 }
 
 impl Default for Settings {
@@ -55,6 +76,7 @@ impl Default for Settings {
             hide_capture: false,
             names: false,
             low_only: false,
+            stats: 0,
         }
     }
 }
@@ -66,6 +88,14 @@ pub struct Item {
     pub percent: u8,
     pub charging: bool,
     pub low: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Stat {
+    glyph: u16,
+    name: String,
+    value: String,
+    hot: bool,
 }
 
 #[derive(Clone)]
@@ -82,6 +112,7 @@ struct Overlay {
     settings: Settings,
     place: Option<(i32, i32)>,
     items: Vec<Item>,
+    stats: Vec<Stat>,
     shown: bool,
     moving: bool,
     dragging: bool,
@@ -104,6 +135,7 @@ impl Overlay {
             settings: Settings::default(),
             place: None,
             items: Vec::new(),
+            stats: Vec::new(),
             shown: false,
             moving: false,
             dragging: false,
@@ -194,6 +226,7 @@ fn load_settings() -> Settings {
         hide_capture: read_dword("OverlayHideCapture") == Some(1),
         names: read_dword("OverlayNames") == Some(1),
         low_only: read_dword("OverlayLowOnly") == Some(1),
+        stats: read_dword("OverlayStats").unwrap_or(0) & ALL_STATS,
     }
 }
 
@@ -206,6 +239,7 @@ fn save_settings(s: &Settings) {
     write_dword("OverlayHideCapture", u32::from(s.hide_capture));
     write_dword("OverlayNames", u32::from(s.names));
     write_dword("OverlayLowOnly", u32::from(s.low_only));
+    write_dword("OverlayStats", s.stats & ALL_STATS);
 }
 
 fn load_place() -> Option<(i32, i32)> {
@@ -269,6 +303,12 @@ pub fn set_names(on: bool) {
 }
 pub fn set_low_only(on: bool) {
     update_settings(|s| s.low_only = on);
+}
+pub fn stats() -> u32 {
+    settings().stats
+}
+pub fn toggle_stat(bit: u32) {
+    update_settings(|s| s.stats = (s.stats ^ bit) & ALL_STATS);
 }
 
 pub fn place() -> Option<(i32, i32)> {
@@ -411,13 +451,14 @@ pub fn shutdown() {
     });
 }
 
-pub fn set_items(items: Vec<Item>) {
+pub fn set_items(items: Vec<Item>, stats: Vec<Stat>) {
     with_overlay(|slot| {
         if let Some(o) = slot.as_mut() {
-            if o.items == items {
+            if o.items == items && o.stats == stats {
                 return;
             }
             o.items = items;
+            o.stats = stats;
             o.dirty = true;
         }
     });
@@ -433,6 +474,61 @@ fn glyph_for(kind: Kind) -> u16 {
         Kind::Gamepad => 0xE7FC,
         Kind::Other => 0xE83F,
     }
+}
+
+/// Formats the enabled system-monitor readings into overlay lines (same glyphs the taskbar uses).
+pub fn stats_from(snap: &crate::sysmonitor::Snapshot, mask: u32) -> Vec<Stat> {
+    const CPU: u16 = 0xE9D9;
+    const GPU: u16 = 0xE950;
+    const RAM: u16 = 0xEEA0;
+    const VRAM: u16 = 0xE964;
+    const SSD: u16 = 0xEDA2;
+    const HOT: f64 = 85.0;
+    let mut out = Vec::new();
+    let mut push = |glyph: u16, name: String, value: String, hot: bool| {
+        out.push(Stat { glyph, name, value, hot });
+    };
+    if mask & STAT_CPU != 0
+        && let Some(p) = snap.cpu_pct
+    {
+        push(CPU, "CPU".into(), format!("{p:.0}%"), false);
+    }
+    if mask & STAT_CPU_TEMP != 0
+        && let Some(t) = snap.cpu_temp
+    {
+        push(CPU, "CPU temp".into(), format!("{t:.0} \u{b0}C"), t >= HOT);
+    }
+    if mask & STAT_RAM != 0
+        && let Some(p) = snap.ram_pct
+    {
+        push(RAM, "RAM".into(), format!("{p:.0}%"), false);
+    }
+    let multi = snap.gpus.len() > 1;
+    for (i, g) in snap.gpus.iter().enumerate() {
+        let gpu = if multi { format!("GPU {}", i + 1) } else { "GPU".to_string() };
+        if mask & STAT_GPU != 0
+            && let Some(p) = g.pct
+        {
+            push(GPU, gpu.clone(), format!("{p:.0}%"), false);
+        }
+        if mask & STAT_GPU_TEMP != 0
+            && let Some(t) = g.temp
+        {
+            push(GPU, format!("{gpu} temp"), format!("{t:.0} \u{b0}C"), t >= HOT);
+        }
+        if mask & STAT_VRAM != 0
+            && let Some(p) = g.vram_pct
+        {
+            let name = if multi { format!("VRAM {}", i + 1) } else { "VRAM".to_string() };
+            push(VRAM, name, format!("{p:.0}%"), false);
+        }
+    }
+    if mask & STAT_SSD_TEMP != 0
+        && let Some(t) = snap.disk_temp
+    {
+        push(SSD, "SSD".into(), format!("{t:.0} \u{b0}C"), t >= HOT);
+    }
+    out
 }
 
 fn build_lines(o: &Overlay, moving: bool) -> Vec<Line> {
@@ -461,6 +557,16 @@ fn build_lines(o: &Overlay, moving: bool) -> Vec<Line> {
             level: format!("{}%", item.percent),
             glyph_color,
             text_color,
+        });
+    }
+    for stat in &o.stats {
+        let color = if stat.hot { 0xFF8A80 } else { 0xFFFFFF };
+        lines.push(Line {
+            glyph: stat.glyph,
+            text: stat.name.clone(),
+            level: stat.value.clone(),
+            glyph_color: color,
+            text_color: color,
         });
     }
     if moving {
@@ -1052,6 +1158,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stats_follow_the_overlay_mask() {
+        let snap = crate::sysmonitor::Snapshot {
+            cpu_pct: Some(42.0),
+            cpu_temp: Some(90.0),
+            ram_pct: Some(55.0),
+            gpus: vec![crate::sysmonitor::GpuReading {
+                pct: Some(30.0),
+                temp: Some(70.0),
+                vram_pct: Some(25.0),
+                vram_used_gb: 1.0,
+                vram_total_gb: 4.0,
+            }],
+            disk_temp: Some(40.0),
+            ..Default::default()
+        };
+        let all = stats_from(&snap, ALL_STATS);
+        assert_eq!(all.len(), 7);
+        assert!(all.iter().any(|s| s.name == "CPU temp" && s.hot));
+        assert!(!all.iter().any(|s| s.name == "GPU temp" && s.hot));
+        let mask = STAT_GPU | STAT_RAM;
+        let picked: Vec<_> = stats_from(&snap, mask).into_iter().map(|s| s.name).collect();
+        assert_eq!(picked, vec!["RAM", "GPU"]);
+    }
+
+    #[test]
     fn render_draws_nonzero_pixels() {
         let mut o = Overlay::empty();
         o.settings = Settings::default();
@@ -1097,7 +1228,7 @@ mod tests {
             percent: 75,
             charging: false,
             low: false,
-        }]);
+        }], Vec::new());
         preview();
         let hwnd = with_overlay(|o| o.as_ref().map(|o| o.hwnd).unwrap_or(null_mut()));
         assert!(!hwnd.is_null());

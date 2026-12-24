@@ -14,14 +14,15 @@ use winaudio::Win32::System::LibraryLoader::GetModuleHandleW;
 use winaudio::Win32::UI::Controls::WM_MOUSELEAVE;
 use winaudio::Win32::UI::HiDpi::GetDpiForWindow;
 use winaudio::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_MENU, VK_RETURN,
 };
 use winaudio::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DI_NORMAL,
     DrawIconEx, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, HICON, HTCLIENT,
     IDC_ARROW, IDC_HAND, IDC_SIZEALL, IsWindow, LoadCursorW, LoadIconW, MINMAXINFO, RegisterClassW,
     SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WHEEL_DELTA, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE,
+    SetWindowPos, ShowWindow, WHEEL_DELTA, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
     WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_SETCURSOR, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
@@ -37,7 +38,7 @@ use crate::ui::paint::{
 use crate::ui::theme::{self, Color, Theme, ThemeMode};
 use crate::ui::{DibBackbuffer, apply_dwm_chrome, apply_dwm_titlebar};
 
-use super::{WM_APP_EXIT, WM_APP_MENU, menu, readings, redraw, sys_snapshot, wake};
+use super::{WM_APP_EXIT, WM_APP_MENU, menu, raw_snapshot, readings, redraw, sys_snapshot, wake};
 use crate::{settings, sysmonitor, update};
 use crate::audio::model::{AppAction, AppState, DeviceFlow};
 
@@ -114,7 +115,7 @@ fn page_subtitle(page: Page) -> &'static str {
         Page::Sensors => "Live CPU, RAM, GPU and temperature readings.",
         Page::Display => "What the taskbar widget shows and where.",
         Page::Alerts => "Low-battery and temperature notifications.",
-        Page::Devices => "Choose which devices appear on the taskbar.",
+        Page::Devices => "Choose which devices appear on the taskbar and rename them.",
         Page::AudioGeneral => "Microphone, mute sound and shortcuts.",
         Page::AudioOutput => "Playback devices, defaults, volume and enhancements.",
         Page::AudioInput => "Microphones, listen routing and mute.",
@@ -185,6 +186,7 @@ enum Id {
     AudioProfileDelete(String),
     AudioSaveProfile,
     Device(String),
+    DeviceRename(String),
     OverlayOn,
     OverlayPreview,
     OverlayTopLeft,
@@ -197,6 +199,7 @@ enum Id {
     OverlayHideCapture,
     OverlayNames,
     OverlayLowOnly,
+    OverlayStat(u32),
     ClassicMenu,
     Exit,
 }
@@ -268,6 +271,13 @@ enum Row {
         value: Option<String>,
         checked: bool,
         enabled: bool,
+    },
+    /// Device row on the Devices page: visibility switch plus a rename button.
+    Device {
+        id: String,
+        name: String,
+        status: String,
+        checked: bool,
     },
     /// Icon + label with the checkbox on the right; used by the Display icon grid.
     IconCheck {
@@ -341,6 +351,17 @@ enum RowLayout {
         checked: bool,
         radio: bool,
         enabled: bool,
+    },
+    Device {
+        id: String,
+        rect: RectPx,
+        box_rect: RectPx,
+        rename_rect: RectPx,
+        label_rect: RectPx,
+        value_rect: RectPx,
+        text: String,
+        value_text: String,
+        checked: bool,
     },
     IconCheck {
         id: Id,
@@ -426,6 +447,11 @@ struct Data {
     quit_armed: bool,
     /// Shortcut currently being recorded; key presses bind it.
     capturing_shortcut: Option<ShortcutTarget>,
+    /// Device whose name is being edited inline on the Devices page, plus the draft text.
+    editing_device: Option<String>,
+    edit_text: String,
+    edit_selected_all: bool,
+    pending_high_surrogate: Option<u16>,
     rows: Vec<RowLayout>,
     hover: Option<Id>,
     hover_tab: Option<Page>,
@@ -655,6 +681,10 @@ fn create(initial_page: Page) -> Option<SettingsWindow> {
         power_btn: RectPx::default(),
         quit_armed: false,
         capturing_shortcut: None,
+        editing_device: None,
+        edit_text: String::new(),
+        edit_selected_all: false,
+        pending_high_surrogate: None,
         rows: Vec::new(),
         hover: None,
         hover_tab: None,
@@ -769,6 +799,18 @@ impl Data {
                     ..
                 } if *enabled && rect.contains(x, y) => {
                     return Some(id.clone());
+                }
+                RowLayout::Device {
+                    id,
+                    rect,
+                    rename_rect,
+                    ..
+                } if rect.contains(x, y) => {
+                    return Some(if rename_rect.contains(x, y) {
+                        Id::DeviceRename(id.clone())
+                    } else {
+                        Id::Device(id.clone())
+                    });
                 }
                 RowLayout::Shortcut { id, rect, .. } if rect.contains(x, y) => {
                     return Some(id.clone());
@@ -1087,6 +1129,55 @@ fn layout_plain(
                 });
                 y += h + gap;
             }
+            Row::Device {
+                id,
+                name,
+                status,
+                checked,
+            } => {
+                let h = px(46.0, s);
+                let rect = RectPx::from_xywh(content.left, y, content.width(), h);
+                let sw_w = px(40.0, s);
+                let sw_h = px(22.0, s);
+                let box_rect = RectPx::from_xywh(
+                    rect.right - px(4.0, s) - sw_w,
+                    rect.top + (h - sw_h) / 2,
+                    sw_w,
+                    sw_h,
+                );
+                let btn_size = px(26.0, s);
+                let rename_rect = RectPx::from_xywh(
+                    box_rect.left - px(8.0, s) - btn_size,
+                    rect.top + (h - btn_size) / 2,
+                    btn_size,
+                    btn_size,
+                );
+                let value_w = measure_text_width(dc, fonts.get(FontRole::Body11_5Semi), &status)
+                    .min(content.width() / 3);
+                let value_rect = RectPx::new(
+                    rename_rect.left - px(10.0, s) - value_w,
+                    rect.top,
+                    rename_rect.left - px(10.0, s),
+                    rect.bottom,
+                );
+                rows.push(RowLayout::Device {
+                    id,
+                    rect,
+                    box_rect,
+                    rename_rect,
+                    label_rect: RectPx::new(
+                        rect.left + px(4.0, s),
+                        rect.top,
+                        value_rect.left - px(8.0, s),
+                        rect.bottom,
+                    ),
+                    value_rect,
+                    text: name,
+                    value_text: status,
+                    checked,
+                });
+                y += h + gap;
+            }
             Row::IconCheck {
                 id,
                 glyph,
@@ -1272,45 +1363,58 @@ fn layout_plain(
                 active,
                 capturing,
             } => {
-                let h = px(86.0, s);
+                let h = px(48.0, s);
                 let rect = RectPx::from_xywh(content.left, y, content.width(), h);
-                let pad_x = px(4.0, s);
-                let title_top = rect.top + px(10.0, s);
-                let title_bottom = title_top + px(18.0, s);
-                let label_rect = RectPx::new(
-                    rect.left + pad_x,
-                    title_top,
-                    rect.left + rect.width() / 2,
-                    title_bottom,
-                );
-                let hint_rect = RectPx::new(
-                    rect.left + rect.width() / 2,
-                    title_top,
-                    rect.right - pad_x,
-                    title_bottom,
-                );
-                let key_h = px(30.0, s);
-                let key_top = rect.top + px(42.0, s);
-                let key_pad = px(11.0, s);
+                let pad_x = px(10.0, s);
+                let key_h = px(28.0, s);
+                let key_top = rect.top + (h - key_h) / 2;
+                let key_pad = px(12.0, s);
                 let min_key_w = px(32.0, s);
                 let plus_w = px(18.0, s);
-                let right_limit = rect.right - pad_x;
+                let key_font = fonts.get(FontRole::Body11_5Semi);
+                let avail = (rect.width() - pad_x * 2).max(px(80.0, s));
+                let mut widths: Vec<i32> = keys
+                    .iter()
+                    .map(|key| (measure_text_width(dc, key_font, key) + key_pad * 2).max(min_key_w))
+                    .collect();
+                let mut total: i32 = widths.iter().sum::<i32>()
+                    + plus_w * keys.len().saturating_sub(1) as i32;
+                if total > avail && !widths.is_empty() {
+                    let count = widths.len() as i32;
+                    let plus_total = plus_w * (count - 1);
+                    let each = ((avail - plus_total) / count).max(px(14.0, s));
+                    widths.fill(each);
+                    total = each * count + plus_total;
+                }
+                let hint_w = if hint.is_empty() {
+                    0
+                } else {
+                    measure_text_width(dc, fonts.get(FontRole::Body11_5Reg), &hint) + px(14.0, s)
+                };
+                let key_x = rect.right - pad_x - total;
+                let hint_right = key_x - px(10.0, s);
+                let hint_rect = RectPx::new(
+                    (hint_right - hint_w).max(rect.left + pad_x),
+                    rect.top,
+                    hint_right.max(rect.left + pad_x),
+                    rect.bottom,
+                );
+                let label_right = if hint_w > 0 {
+                    hint_rect.left - px(8.0, s)
+                } else {
+                    key_x - px(16.0, s)
+                };
+                let label_rect = RectPx::new(
+                    rect.left + pad_x,
+                    rect.top,
+                    label_right.max(rect.left + pad_x + px(40.0, s)),
+                    rect.bottom,
+                );
                 let mut laid = Vec::new();
-                let mut x = rect.left + pad_x;
-                for (i, key) in keys.iter().enumerate() {
-                    if i > 0 {
-                        x += plus_w;
-                    }
-                    let text_w = measure_text_width(dc, fonts.get(FontRole::Body11_5Semi), key);
-                    let mut w = (text_w + key_pad * 2).max(min_key_w);
-                    if x + w > right_limit {
-                        w = right_limit - x;
-                    }
-                    if w < px(14.0, s) {
-                        break;
-                    }
-                    laid.push((RectPx::from_xywh(x, key_top, w, key_h), key.clone()));
-                    x += w;
+                let mut x = key_x;
+                for (key, w) in keys.into_iter().zip(widths) {
+                    laid.push((RectPx::from_xywh(x, key_top, w, key_h), key));
+                    x += w + plus_w;
                 }
                 rows.push(RowLayout::Shortcut {
                     id,
@@ -1618,7 +1722,38 @@ fn overlay_page() -> Vec<Row> {
             checked: s.low_only,
             enabled: true,
         },
+        Row::Section("SYSTEM STATS".to_string()),
     ]
+    .into_iter()
+    .chain(
+        crate::overlay::STAT_NAMES
+            .iter()
+            .map(|(label, bit)| Row::Toggle {
+                id: Id::OverlayStat(*bit),
+                label: (*label).to_string(),
+                value: overlay_stat_value(raw_snapshot().as_ref(), *bit),
+                checked: s.stats & bit != 0,
+                enabled: true,
+            }),
+    )
+    .collect()
+}
+
+fn overlay_stat_value(snap: Option<&sysmonitor::Snapshot>, bit: u32) -> Option<String> {
+    use crate::overlay::{STAT_CPU, STAT_CPU_TEMP, STAT_GPU, STAT_GPU_TEMP, STAT_RAM, STAT_SSD_TEMP, STAT_VRAM};
+    let snap = snap?;
+    let pct = |v: f64| format!("{v:.0}%");
+    let temp = |v: f64| format!("{v:.0} \u{b0}C");
+    match bit {
+        STAT_CPU => snap.cpu_pct.map(pct),
+        STAT_CPU_TEMP => snap.cpu_temp.map(temp),
+        STAT_GPU => snap.gpus.first().and_then(|g| g.pct).map(pct),
+        STAT_GPU_TEMP => snap.gpus.first().and_then(|g| g.temp).map(temp),
+        STAT_VRAM => snap.gpus.first().and_then(|g| g.vram_pct).map(pct),
+        STAT_RAM => snap.ram_pct.map(pct),
+        STAT_SSD_TEMP => snap.disk_temp.map(temp),
+        _ => None,
+    }
 }
 
 fn sensors_page() -> Vec<Row> {
@@ -1844,14 +1979,17 @@ fn devices_page() -> Vec<Row> {
         return rows;
     }
     for device in devices {
-        rows.push(Row::Toggle {
-            id: Id::Device(device.id.clone()),
-            label: device.name,
-            value: Some(device.status.to_string()),
+        rows.push(Row::Device {
+            id: device.id.clone(),
+            name: device.name,
+            status: device.status.to_string(),
             checked: !hidden.contains(&device.id),
-            enabled: true,
         });
     }
+    rows.push(Row::Note(
+        "Use the pencil to rename a device; leave the name blank to restore the original."
+            .to_string(),
+    ));
     rows
 }
 
@@ -1869,9 +2007,9 @@ fn shortcut_row(
     let (keys, active, hint) = if capturing {
         (vec!["Press a key...".to_string()], true, "Esc removes")
     } else if parts.is_empty() {
-        (vec!["Not set".to_string()], false, "Click to set")
+        (vec!["Not set".to_string()], false, "")
     } else {
-        (parts, true, "Click to change")
+        (parts, true, "")
     };
     Row::Shortcut {
         id,
@@ -2286,6 +2424,105 @@ impl Data {
     }
 }
 
+impl Data {
+    fn device_row_contains(&self, id: &str, x: i32, y: i32) -> bool {
+        self.rows.iter().any(|row| {
+            matches!(row, RowLayout::Device { id: rid, rect, .. } if rid == id && rect.contains(x, y))
+        })
+    }
+
+    fn begin_rename(&mut self, id: String) {
+        let current = readings()
+            .into_iter()
+            .find(|r| r.id == id)
+            .map(|r| r.name)
+            .unwrap_or_default();
+        self.edit_text = current;
+        self.edit_selected_all = true;
+        self.pending_high_surrogate = None;
+        self.editing_device = Some(id);
+    }
+
+    fn cancel_rename(&mut self) {
+        self.editing_device = None;
+        self.edit_text.clear();
+        self.edit_selected_all = false;
+        self.pending_high_surrogate = None;
+    }
+
+    fn commit_rename(&mut self) {
+        let Some(id) = self.editing_device.take() else { return };
+        let name = self.edit_text.trim();
+        let value = (!name.is_empty()).then_some(name);
+        settings::set_device_name(&id, value);
+        self.edit_text.clear();
+        self.edit_selected_all = false;
+        self.pending_high_surrogate = None;
+        unsafe { redraw() };
+    }
+
+    fn edit_key(&mut self, vk: u16) -> bool {
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        match vk {
+            v if v == VK_ESCAPE.0 => self.cancel_rename(),
+            v if v == VK_RETURN.0 => self.commit_rename(),
+            v if v == VK_BACK.0 => {
+                if self.edit_selected_all {
+                    self.edit_text.clear();
+                } else {
+                    self.edit_text.pop();
+                }
+                self.edit_selected_all = false;
+            }
+            v if ctrl && v == 0x41 => {
+                if !self.edit_text.is_empty() {
+                    self.edit_selected_all = true;
+                }
+            }
+            v if ctrl && v == VK_DELETE.0 => {
+                if self.edit_selected_all {
+                    self.edit_text.clear();
+                    self.edit_selected_all = false;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn edit_char(&mut self, code_unit: u16) {
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+        if ctrl || alt {
+            self.pending_high_surrogate = None;
+            return;
+        }
+        let ch = if (0xD800..=0xDBFF).contains(&code_unit) {
+            self.pending_high_surrogate = Some(code_unit);
+            return;
+        } else if (0xDC00..=0xDFFF).contains(&code_unit) {
+            let Some(high) = self.pending_high_surrogate.take() else { return };
+            let point = 0x10000 + (((u32::from(high) - 0xD800) << 10) | (u32::from(code_unit) - 0xDC00));
+            let Some(ch) = char::from_u32(point) else { return };
+            ch
+        } else {
+            self.pending_high_surrogate = None;
+            let Some(ch) = char::from_u32(u32::from(code_unit)) else { return };
+            ch
+        };
+        if ch.is_control() {
+            return;
+        }
+        if self.edit_selected_all {
+            self.edit_text.clear();
+            self.edit_selected_all = false;
+        }
+        if self.edit_text.chars().count() < settings::DEVICE_NAME_MAX {
+            self.edit_text.push(ch);
+        }
+    }
+}
+
 fn slider_value(x: i32, track: RectPx, min: i32, max: i32, step: i32) -> i32 {
     let width = track.width().max(1);
     let t = f32::from((x - track.left).clamp(0, width) as i16) / width as f32;
@@ -2568,6 +2805,9 @@ fn activate(data: &mut Data, id: Id) -> bool {
             }
             unsafe { redraw() };
         }
+        Id::DeviceRename(device_id) => {
+            data.begin_rename(device_id);
+        }
         Id::Device(device_id) => {
             settings::toggle_hidden(&device_id);
             unsafe { redraw() };
@@ -2596,6 +2836,7 @@ fn activate(data: &mut Data, id: Id) -> bool {
             let v = crate::overlay::settings().low_only;
             crate::overlay::set_low_only(!v);
         }
+        Id::OverlayStat(bit) => crate::overlay::toggle_stat(bit),
         Id::ClassicMenu => {
             post(controller, WM_APP_MENU);
             return true;
@@ -2830,6 +3071,61 @@ fn paint_shapes(canvas: &mut Canvas<'_>, data: &Data, theme: &Theme) {
                     }
                 }
             }
+            RowLayout::Device {
+                id,
+                rect,
+                box_rect,
+                rename_rect,
+                label_rect,
+                checked,
+                ..
+            } => {
+                let editing = data.editing_device.as_deref() == Some(id.as_str());
+                let rename_hover = data.hover.as_ref() == Some(&Id::DeviceRename(id.clone()));
+                let row_hover = data.hover.as_ref() == Some(&Id::Device(id.clone()));
+                if (row_hover || rename_hover) && !editing {
+                    canvas.fill_round_rect(inset(*rect, px(4.0, s), px(2.0, s)), 8.0 * s, Some(Color::rgba(0xFFFFFF0A)), None);
+                }
+                paint_switch(canvas, *box_rect, *checked, true, ACCENT, *theme, s);
+                if editing {
+                    let field = RectPx::new(
+                        label_rect.left,
+                        rect.top + px(8.0, s),
+                        box_rect.left - px(12.0, s),
+                        rect.bottom - px(8.0, s),
+                    );
+                    canvas.fill_round_rect(field, 6.0 * s, Some(theme.bg_recess), Some((ACCENT, bw)));
+                    let text_rect = inset(field, px(9.0, s), 0);
+                    let text_w = measure_text_width(data.measure_dc, data.fonts.get(FontRole::Body13Reg), &data.edit_text);
+                    let caret_w = px(1.5, s).max(1);
+                    if data.edit_selected_all && !data.edit_text.is_empty() {
+                        let sel_w = (text_w + px(4.0, s)).min(text_rect.width());
+                        let sel_h = px(17.0, s).min(field.height() - px(8.0, s));
+                        canvas.fill_round_rect(
+                            RectPx::from_xywh(
+                                text_rect.left - px(2.0, s),
+                                field.top + (field.height() - sel_h) / 2,
+                                sel_w + px(2.0, s),
+                                sel_h,
+                            ),
+                            3.0 * s,
+                            Some(theme.inv_bg),
+                            None,
+                        );
+                    } else {
+                        let caret_h = px(15.0, s).min(field.height() - px(6.0, s));
+                        let cx = (text_rect.left + text_w + px(1.0, s))
+                            .min(text_rect.right - caret_w)
+                            .max(text_rect.left);
+                        canvas.fill_rect(
+                            RectPx::from_xywh(cx, field.top + (field.height() - caret_h) / 2, caret_w, caret_h),
+                            theme.text,
+                        );
+                    }
+                } else if rename_hover {
+                    canvas.fill_round_rect(*rename_rect, 6.0 * s, Some(theme.bg_hover), None);
+                }
+            }
             RowLayout::AudioCard(card) => {
                 canvas.fill_round_rect(
                     card.rect,
@@ -3061,30 +3357,39 @@ fn paint_shapes(canvas: &mut Canvas<'_>, data: &Data, theme: &Theme) {
                 ..
             } => {
                 let hovered = data.hover.as_ref() == Some(id);
-                let fill = if *capturing {
-                    Color::rgba(0xE8791E1A)
+                if *capturing {
+                    canvas.fill_round_rect(
+                        inset(*rect, px(4.0, s), px(2.0, s)),
+                        10.0 * s,
+                        Some(Color::rgba(0xE8791E1A)),
+                        Some((ACCENT, bw)),
+                    );
                 } else if hovered {
-                    Color::rgba(0xFFFFFF0A)
-                } else {
-                    Color::rgba(0x00000000)
-                };
-                let border = if *capturing {
-                    ACCENT
-                } else if hovered {
-                    theme.border_strong
-                } else {
-                    theme.border
-                };
-                canvas.fill_round_rect(inset(*rect, px(2.0, s), px(2.0, s)), 10.0 * s, Some(fill), Some((border, bw)));
+                    canvas.fill_round_rect(
+                        inset(*rect, px(4.0, s), px(2.0, s)),
+                        10.0 * s,
+                        Some(Color::rgba(0xFFFFFF0A)),
+                        None,
+                    );
+                }
                 for (key_rect, _) in keys {
-                    if *active {
+                    if *capturing {
                         canvas.fill_round_rect(*key_rect, 7.0 * s, Some(ACCENT), None);
-                    } else {
+                    } else if *active {
+                        let border = if hovered { ACCENT } else { theme.border_strong };
                         canvas.fill_round_rect(
                             *key_rect,
                             7.0 * s,
-                            Some(theme.bg_pill),
-                            Some((theme.border_strong, bw)),
+                            Some(if hovered { theme.bg_hover } else { theme.bg_pill }),
+                            Some((border, bw)),
+                        );
+                    } else {
+                        let border = if hovered { ACCENT } else { theme.border };
+                        canvas.fill_round_rect(
+                            *key_rect,
+                            7.0 * s,
+                            Some(theme.bg_recess),
+                            Some((border, bw)),
                         );
                     }
                 }
@@ -3442,6 +3747,68 @@ fn paint_text(hdc: HDC, data: &Data, theme: &Theme) {
                     );
                 }
             }
+            RowLayout::Device {
+                id,
+                rect,
+                box_rect,
+                rename_rect,
+                label_rect,
+                value_rect,
+                text,
+                value_text,
+                ..
+            } => {
+                if !row_intersects(data, *rect) {
+                    continue;
+                }
+                if data.editing_device.as_deref() == Some(id.as_str()) {
+                    let field = RectPx::new(
+                        label_rect.left,
+                        rect.top + px(8.0, s),
+                        box_rect.left - px(12.0, s),
+                        rect.bottom - px(8.0, s),
+                    );
+                    let selected = data.edit_selected_all && !data.edit_text.is_empty();
+                    draw_text(
+                        hdc,
+                        fonts.get(FontRole::Body13Reg),
+                        &data.edit_text,
+                        inset(field, px(9.0, s), 0),
+                        if selected { theme.inv_text } else { theme.text },
+                        TextAlign::Left,
+                        true,
+                    );
+                } else {
+                    draw_text(
+                        hdc,
+                        fonts.get(FontRole::Body13Reg),
+                        text,
+                        *label_rect,
+                        theme.text,
+                        TextAlign::Left,
+                        true,
+                    );
+                    draw_text(
+                        hdc,
+                        fonts.get(FontRole::Body11_5Semi),
+                        value_text,
+                        *value_rect,
+                        theme.text_sec,
+                        TextAlign::Right,
+                        true,
+                    );
+                    let rename_hover = data.hover.as_ref() == Some(&Id::DeviceRename(id.clone()));
+                    draw_text(
+                        hdc,
+                        data.icon_font,
+                        "\u{E70F}",
+                        *rename_rect,
+                        if rename_hover { theme.text } else { theme.text_muted },
+                        TextAlign::Center,
+                        false,
+                    );
+                }
+            }
             RowLayout::Toggle {
                 label,
                 value,
@@ -3585,6 +3952,7 @@ fn paint_text(hdc: HDC, data: &Data, theme: &Theme) {
                 );
             }
             RowLayout::Shortcut {
+                id,
                 rect,
                 label_rect,
                 hint_rect,
@@ -3593,29 +3961,31 @@ fn paint_text(hdc: HDC, data: &Data, theme: &Theme) {
                 keys,
                 active,
                 capturing,
-                ..
             } => {
                 if !row_intersects(data, *rect) {
                     continue;
                 }
+                let hovered = data.hover.as_ref() == Some(id);
                 draw_text(
                     hdc,
-                    fonts.get(FontRole::Body11_5Med),
+                    fonts.get(FontRole::Body13Reg),
                     label,
                     *label_rect,
-                    if *capturing { theme.text } else { theme.text_sec },
+                    theme.text,
                     TextAlign::Left,
                     true,
                 );
-                draw_text(
-                    hdc,
-                    fonts.get(FontRole::Sub10_5Reg),
-                    hint,
-                    *hint_rect,
-                    if *capturing { ACCENT } else { theme.text_muted },
-                    TextAlign::Right,
-                    true,
-                );
+                if !hint.is_empty() {
+                    draw_text(
+                        hdc,
+                        fonts.get(FontRole::Body11_5Reg),
+                        hint,
+                        *hint_rect,
+                        if *capturing { ACCENT } else { theme.text_muted },
+                        TextAlign::Right,
+                        true,
+                    );
+                }
                 let mut previous_right = None;
                 for (key_rect, key) in keys {
                     if let Some(right) = previous_right {
@@ -3634,7 +4004,15 @@ fn paint_text(hdc: HDC, data: &Data, theme: &Theme) {
                         fonts.get(FontRole::Body11_5Semi),
                         key,
                         *key_rect,
-                        if *active { ON_ACCENT } else { theme.text_muted },
+                        if *capturing {
+                            ON_ACCENT
+                        } else if *active {
+                            theme.text
+                        } else if hovered {
+                            theme.text_sec
+                        } else {
+                            theme.text_muted
+                        },
                         TextAlign::Center,
                         true,
                     );
@@ -3864,6 +4242,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             let data = unsafe { &mut *ptr };
             let (x, y) = lparam_point(lp);
+            if let Some(id) = data.editing_device.clone() {
+                if data.device_row_contains(&id, x, y) {
+                    return LRESULT(0);
+                }
+                data.commit_rename();
+                data.relayout();
+            }
             let hit = data.hit(x, y);
             if let Some(id) = hit {
                 let is_slider = matches!(id, Id::AudioVolume(_))
@@ -3901,6 +4286,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             let data = unsafe { &mut *ptr };
             let (x, y) = lparam_point(lp);
+            if data
+                .editing_device
+                .as_deref()
+                .is_some_and(|id| data.device_row_contains(id, x, y))
+            {
+                return LRESULT(0);
+            }
             if let Some(drag) = data.card_drag.take() {
                 let drop = data.card_drop.take();
                 unsafe {
@@ -3970,6 +4362,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let vk = wp.0 as u16;
             if !ptr.is_null() {
                 let data = unsafe { &mut *ptr };
+                if data.editing_device.is_some() {
+                    data.edit_key(vk);
+                    data.relayout();
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
                 if let Some(target) = data.capturing_shortcut {
                     if vk == VK_ESCAPE.0 {
                         // Esc removes the binding instead of closing the window.
@@ -4008,6 +4408,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 request_close(hwnd);
             }
             let _ = WHEEL_DELTA;
+            return LRESULT(0);
+        }
+        WM_CHAR => {
+            if !ptr.is_null() {
+                let data = unsafe { &mut *ptr };
+                if data.editing_device.is_some() {
+                    data.edit_char((wp.0 & 0xFFFF) as u16);
+                    data.relayout();
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+            }
             return LRESULT(0);
         }
         WM_SETCURSOR => {

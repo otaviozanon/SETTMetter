@@ -473,7 +473,9 @@ fn worker(controller: usize, rx: Receiver<()>) {
         // Re-feed the last Bluetooth results between Bluetooth scans so they don't look gone.
         obs.extend(bt.iter().cloned());
         let readings = tracker.update(obs);
-        alerts.check(&readings);
+        let mut named = readings.clone();
+        settings::apply_device_names(&mut named);
+        alerts.check(&named);
         *READINGS.lock().unwrap() = Some(readings);
         unsafe { PostMessageW(controller as HWND, WM_APP_UPDATE, 0, 0) };
         trim_working_set();
@@ -501,7 +503,23 @@ fn sysmonitor_worker(controller: usize) {
     let mut mon = sysmonitor::SysMonitor::new();
     let mut temp_alerts = notify::TempAlerts::default();
     loop {
-        let hidden_gpu = settings::hidden_gpu_sensors();
+        let overlay_stats = overlay::stats();
+        // Skip GPU queries only when neither the taskbar nor the overlay shows them.
+        let hidden_gpu: Vec<String> = settings::hidden_gpu_sensors()
+            .into_iter()
+            .filter(|h| {
+                let wanted_by_overlay = if h.starts_with("gputemp") {
+                    overlay_stats & overlay::STAT_GPU_TEMP != 0
+                } else if h.starts_with("vram") {
+                    overlay_stats & overlay::STAT_VRAM != 0
+                } else if h.starts_with("gpu") {
+                    overlay_stats & overlay::STAT_GPU != 0
+                } else {
+                    false
+                };
+                !wanted_by_overlay
+            })
+            .collect();
         let raw = mon.sample(&hidden_gpu);
         if raw.cpu_temp.is_none()
             && mon.pawnio_missing()
@@ -514,16 +532,19 @@ fn sysmonitor_worker(controller: usize) {
         let gpu_temps: Vec<_> = raw.gpus.iter().map(|g| g.temp).collect();
         temp_alerts.check(raw.cpu_temp, &gpu_temps);
         history::push(&raw);
-        let snap = raw.apply(settings::sensor_mask(), &hidden_gpu);
-        *SYS_SNAPSHOT.lock().unwrap() = Some(snap);
+        *SYS_SNAPSHOT.lock().unwrap() = Some(raw);
         unsafe { PostMessageW(controller as HWND, WM_APP_UPDATE, 0, 0) };
         trim_working_set();
         std::thread::sleep(Duration::from_millis(settings::refresh_interval_ms()));
     }
 }
 
-fn sys_snapshot() -> Option<sysmonitor::Snapshot> {
+fn raw_snapshot() -> Option<sysmonitor::Snapshot> {
     SYS_SNAPSHOT.lock().unwrap().clone()
+}
+
+fn sys_snapshot() -> Option<sysmonitor::Snapshot> {
+    raw_snapshot().map(|s| s.apply(settings::sensor_mask(), &settings::hidden_gpu_sensors()))
 }
 
 /// One-time offer for CPU temperature, which needs the PawnIO kernel driver. Yes installs it
@@ -626,7 +647,9 @@ fn wake() {
 }
 
 fn readings() -> Vec<Reading> {
-    READINGS.lock().unwrap().clone().unwrap_or_default()
+    let mut readings = READINGS.lock().unwrap().clone().unwrap_or_default();
+    settings::apply_device_names(&mut readings);
+    readings
 }
 
 /// Taskbar holding the widget: the one on the screen picked in the menu, or the primary one
@@ -823,7 +846,10 @@ unsafe fn redraw() {
             Status::NotConnected => None,
         })
         .collect();
-    overlay::set_items(overlay_items);
+    let overlay_stats = raw_snapshot()
+        .map(|raw| overlay::stats_from(&raw, overlay::stats()))
+        .unwrap_or_default();
+    overlay::set_items(overlay_items, overlay_stats);
     let sys = sys_snapshot();
     if let Some(s) = &sys {
         if !lines.is_empty() {
