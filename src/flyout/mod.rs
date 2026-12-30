@@ -964,6 +964,23 @@ impl WindowData {
                     Some(msg),
                 )
             }
+            HitAction::ToggleDeviceKeepAlive(device_id) => {
+                let next = !state.device(&device_id).is_some_and(|d| d.keep_alive);
+                let name = self.device_name(&state, &device_id);
+                let msg = if next {
+                    format!("Keeping {name} awake")
+                } else {
+                    format!("{name} can sleep")
+                };
+                self.dispatch(
+                    hwnd,
+                    AppAction::SetDeviceKeepAlive {
+                        device_id,
+                        keep_alive: next,
+                    },
+                    Some(msg),
+                )
+            }
             HitAction::ToggleDevicePin(device_id) => {
                 let next_pinned = !state.device(&device_id).is_some_and(|d| d.pinned);
                 let name = self.device_name(&state, &device_id);
@@ -2567,6 +2584,9 @@ fn paint_device_card_shapes(
     if let Some(dbox) = card.disable_box {
         draw_checkbox(canvas, dbox, card.disabled, theme, s);
     }
+    if let Some(kbox) = card.keepalive_box {
+        draw_checkbox(canvas, kbox, card.keep_alive, theme, s);
+    }
 
     let pin_hov =
         data.hovered_action.as_ref() == Some(&HitAction::ToggleDevicePin(card.device_id.clone()));
@@ -3016,6 +3036,22 @@ fn paint_base_text(
                     if card.disabled { "Device disabled" } else { "Disable device" },
                     dlab,
                     if card.disabled {
+                        theme.text
+                    } else {
+                        theme.text_sec
+                    },
+                    TextAlign::Left,
+                    false,
+                );
+            }
+
+            if let Some(klab) = card.keepalive_label {
+                draw_text(
+                    hdc,
+                    fonts.get(FontRole::Body11Med),
+                    "Keep awake",
+                    klab,
+                    if card.keep_alive {
                         theme.text
                     } else {
                         theme.text_sec

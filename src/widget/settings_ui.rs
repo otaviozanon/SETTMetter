@@ -179,6 +179,7 @@ enum Id {
     AudioMute(String),
     AudioEnhancements(String),
     AudioDisabled(String),
+    AudioKeepAlive(String),
     AudioPinned(String),
     AudioListenEnabled(String),
     AudioListenTarget(String),
@@ -254,6 +255,7 @@ enum Row {
         muted: bool,
         disabled: bool,
         enhancements_disabled: bool,
+        keep_alive: bool,
         pinned: bool,
         auto_disable_unused: bool,
         listen_enabled: bool,
@@ -1440,6 +1442,7 @@ fn layout_plain(
                 muted,
                 disabled,
                 enhancements_disabled,
+                keep_alive,
                 pinned,
                 auto_disable_unused,
                 listen_enabled,
@@ -1546,6 +1549,16 @@ fn layout_plain(
                     disabled,
                     !auto_disable_unused,
                 );
+                if flow == DeviceFlow::Output {
+                    add_switch(
+                        &mut switches,
+                        &mut x,
+                        Id::AudioKeepAlive(id.clone()),
+                        "Keep awake",
+                        keep_alive,
+                        true,
+                    );
+                }
                 if flow == DeviceFlow::Input {
                     add_switch(
                         &mut switches,
@@ -2131,6 +2144,7 @@ fn audio_devices_page(flow: DeviceFlow) -> Vec<Row> {
             muted: dev.muted,
             disabled: dev.disabled,
             enhancements_disabled: state.are_enhancements_disabled(dev),
+            keep_alive: dev.keep_alive,
             pinned: dev.pinned,
             auto_disable_unused: state.auto_disable_unused_devices,
             listen_enabled: listen.enabled,
@@ -2729,6 +2743,18 @@ fn activate(data: &mut Data, id: Id) -> bool {
             }
             unsafe { redraw() };
         }
+        Id::AudioKeepAlive(device_id) => {
+            if let Some(engine) = crate::audio::engine() {
+                let state = engine.snapshot();
+                if let Some(dev) = state.device(&device_id) {
+                    engine.apply_action(AppAction::SetDeviceKeepAlive {
+                        device_id,
+                        keep_alive: !dev.keep_alive,
+                    });
+                }
+            }
+            unsafe { redraw() };
+        }
         Id::AudioPinned(device_id) => {
             if let Some(engine) = crate::audio::engine() {
                 let state = engine.snapshot();
@@ -3249,7 +3275,7 @@ fn paint_shapes(canvas: &mut Canvas<'_>, data: &Data, theme: &Theme) {
                     let on_color = match &sw.id {
                         Id::AudioEnhancements(_) => VIOLET,
                         Id::AudioDisabled(_) => RED,
-                        Id::AudioListenEnabled(_) => GREEN,
+                        Id::AudioKeepAlive(_) | Id::AudioListenEnabled(_) => GREEN,
                         _ => ACCENT,
                     };
                     paint_switch(canvas, sw.switch_rect, sw.checked, sw.enabled, on_color, *theme, s);
@@ -3698,7 +3724,7 @@ fn paint_text(hdc: HDC, data: &Data, theme: &Theme) {
                     let checked_color = match &sw.id {
                         Id::AudioEnhancements(_) => VIOLET,
                         Id::AudioDisabled(_) => RED,
-                        Id::AudioListenEnabled(_) => GREEN,
+                        Id::AudioKeepAlive(_) | Id::AudioListenEnabled(_) => GREEN,
                         _ => ACCENT,
                     };
                     draw_text(

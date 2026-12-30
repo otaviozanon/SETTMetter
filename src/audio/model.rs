@@ -21,6 +21,10 @@ pub enum AppAction {
         device_id: String,
         disabled: bool,
     },
+    SetDeviceKeepAlive {
+        device_id: String,
+        keep_alive: bool,
+    },
     ReenableAllDevices,
     SetDefault {
         flow: DeviceFlow,
@@ -119,6 +123,8 @@ pub struct AudioDevice {
     pub pinned: bool,
     #[serde(default)]
     pub disabled: bool,
+    #[serde(default)]
+    pub keep_alive: bool,
     pub enhancements: EnhancementsState,
     #[serde(default)]
     pub previous_enhancements: Option<EnhancementsState>,
@@ -210,6 +216,10 @@ impl AppState {
                     self.set_device_disabled(device_id, *disabled);
                 }
             }
+            AppAction::SetDeviceKeepAlive {
+                device_id,
+                keep_alive,
+            } => self.set_device_keep_alive(device_id, *keep_alive),
             AppAction::ReenableAllDevices => self.reenable_all_devices(),
             AppAction::SetDefault { flow, device_id } => self.set_default(*flow, device_id),
             AppAction::SetComms { flow, device_id } => self.set_comms(*flow, device_id),
@@ -255,6 +265,7 @@ impl AppState {
         for device in &mut live_devices {
             if let Some(existing) = self.device(&device.id) {
                 device.pinned = existing.pinned;
+                device.keep_alive = existing.keep_alive;
                 device.previous_enhancements = existing.previous_enhancements.clone();
                 if device.enhancements.previous_spatial_format.is_none() {
                     device.enhancements.previous_spatial_format =
@@ -535,7 +546,7 @@ impl AppState {
     }
 
     pub fn is_device_in_use(&self, device: &AudioDevice) -> bool {
-        if device.pinned || self.is_default(device) || self.is_comms(device) {
+        if device.pinned || device.keep_alive || self.is_default(device) || self.is_comms(device) {
             return true;
         }
         if device.flow == DeviceFlow::Output {
@@ -573,6 +584,7 @@ impl AppState {
             .iter()
             .map(|device| {
                 device.pinned
+                    || device.keep_alive
                     || self.is_default(device)
                     || self.is_comms(device)
                     || (device.flow == DeviceFlow::Output
@@ -582,6 +594,14 @@ impl AppState {
 
         for (device, in_use) in self.devices.iter_mut().zip(in_use_flags) {
             device.disabled = !in_use;
+        }
+    }
+
+    pub fn set_device_keep_alive(&mut self, device_id: &str, keep_alive: bool) {
+        if let Some(device) = self.device_mut(device_id)
+            && device.flow == DeviceFlow::Output
+        {
+            device.keep_alive = keep_alive;
         }
     }
 
@@ -1078,6 +1098,7 @@ mod tests {
             muted: false,
             pinned: false,
             disabled: false,
+            keep_alive: false,
             enhancements: EnhancementsState::default(),
             previous_enhancements: None,
             listen: None,
@@ -1086,6 +1107,38 @@ mod tests {
 
     fn ids(state: &AppState) -> Vec<&str> {
         state.devices.iter().map(|d| d.id.as_str()).collect()
+    }
+
+    #[test]
+    fn keep_alive_is_output_only_and_survives_reenumeration() {
+        let mut state = AppState {
+            devices: vec![
+                device("out1", DeviceFlow::Output),
+                device("in1", DeviceFlow::Input),
+            ],
+            ..AppState::default()
+        };
+        assert!(!state.device("out1").unwrap().keep_alive);
+        state.apply_action(&AppAction::SetDeviceKeepAlive {
+            device_id: "in1".to_string(),
+            keep_alive: true,
+        });
+        assert!(!state.device("in1").unwrap().keep_alive);
+        state.apply_action(&AppAction::SetDeviceKeepAlive {
+            device_id: "out1".to_string(),
+            keep_alive: true,
+        });
+        assert!(state.device("out1").unwrap().keep_alive);
+
+        state.reconcile_live_devices(
+            vec![
+                device("out1", DeviceFlow::Output),
+                device("in1", DeviceFlow::Input),
+            ],
+            RoleAssignments::default(),
+        );
+        assert!(state.device("out1").unwrap().keep_alive);
+        assert!(!state.device("in1").unwrap().keep_alive);
     }
 
     #[test]

@@ -69,6 +69,7 @@ pub enum HitAction {
     ToggleMute(String),
     ToggleEnhancements(String),
     ToggleDeviceDisabled(String),
+    ToggleDeviceKeepAlive(String),
     ToggleDevicePin(String),
     ToggleListenEnabled(String),
     ToggleListenMenu(String),
@@ -167,6 +168,7 @@ pub struct DeviceCardLayout {
     pub name: String,
     pub subtitle: String,
     pub disabled: bool,
+    pub keep_alive: bool,
     pub muted: bool,
     pub volume: u8,
     pub pinned: bool,
@@ -184,6 +186,8 @@ pub struct DeviceCardLayout {
     pub enh_label: RectPx,
     pub disable_box: Option<RectPx>,
     pub disable_label: Option<RectPx>,
+    pub keepalive_box: Option<RectPx>,
+    pub keepalive_label: Option<RectPx>,
     pub pin_btn: RectPx,
     pub listen: Option<ListenRowLayout>,
 }
@@ -870,6 +874,8 @@ fn compute_device_list(
     let pinned_text_w = measure_text_width(hdc, fonts.get(FontRole::Sub10_5Med), "Pinned");
     let listen_chk_text_w =
         measure_text_width(hdc, fonts.get(FontRole::Body11Med), "Listen to this device");
+    let keepalive_text_w =
+        measure_text_width(hdc, fonts.get(FontRole::Body11Med), "Keep awake");
 
     let mut cards = Vec::with_capacity(devices.len());
     let mut y = viewport.top - scroll;
@@ -938,6 +944,24 @@ fn compute_device_list(
         } else {
             (None, None, None)
         };
+
+        let (keepalive_box, keepalive_label, keepalive_hit) =
+            if dev.flow == DeviceFlow::Output {
+                let kl = disable_hit
+                    .map_or(enh_hit.right, |hit| hit.right)
+                    + px(12.0, s);
+                let kbox = RectPx::from_xywh(kl, chk_top, chk_size, chk_size);
+                let klab = RectPx::new(
+                    kbox.right + chk_gap,
+                    ry,
+                    kbox.right + chk_gap + keepalive_text_w + px(2.0, s),
+                    ry + footer_h,
+                );
+                let khit = RectPx::new(kl, ry, klab.right, ry + footer_h);
+                (Some(kbox), Some(klab), Some(khit))
+            } else {
+                (None, None, None)
+            };
 
         let pin_w = if dev.pinned {
             px(5.5 + 11.5 + 4.0 + 7.0, s) + pinned_text_w
@@ -1050,6 +1074,15 @@ fn compute_device_list(
                     CursorKind::Hand,
                 );
             }
+            if let Some(khit) = keepalive_hit {
+                push_clipped_hit(
+                    hits,
+                    khit,
+                    viewport,
+                    HitAction::ToggleDeviceKeepAlive(dev.id.clone()),
+                    CursorKind::Hand,
+                );
+            }
             push_clipped_hit(
                 hits,
                 pin_btn,
@@ -1081,6 +1114,7 @@ fn compute_device_list(
             name: dev.name.clone(),
             subtitle: dev.subtitle.clone(),
             disabled: dev.disabled,
+            keep_alive: dev.keep_alive,
             muted: dev.muted,
             volume: dev.volume.min(100),
             pinned: dev.pinned,
@@ -1098,6 +1132,8 @@ fn compute_device_list(
             enh_label,
             disable_box,
             disable_label,
+            keepalive_box,
+            keepalive_label,
             pin_btn,
             listen,
         });

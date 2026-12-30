@@ -1,5 +1,6 @@
 pub mod model;
 mod ipc;
+mod keepalive;
 mod policy_config;
 mod spatial;
 mod store;
@@ -78,6 +79,7 @@ use winaudio::Win32::System::Com::{
 };
 use winaudio::core::{GUID, Interface, PCWSTR, implement};
 
+use crate::audio::keepalive::KeepAliveHandle;
 use crate::audio::policy_config::{
     PKEY_LISTEN_DEVICE, PKEY_LISTEN_ENABLED, PolicyConfig, propvariant_lpwstr,
     propvariant_to_string,
@@ -420,6 +422,8 @@ struct AudioWorker {
     enforce_due: Option<Instant>,
     save_due: Option<Instant>,
     trim_due: Option<Instant>,
+    keepalive: KeepAliveHandle,
+    keepalive_targets: Vec<String>,
 }
 
 fn run_worker(
@@ -563,7 +567,25 @@ impl AudioWorker {
             enforce_due: None,
             save_due: None,
             trim_due: None,
+            keepalive: KeepAliveHandle::start(),
+            keepalive_targets: Vec::new(),
         })
+    }
+
+    fn sync_keepalive(&mut self) {
+        let targets: Vec<String> = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .devices
+                .iter()
+                .filter(|dev| dev.flow == DeviceFlow::Output && dev.keep_alive && !dev.disabled)
+                .map(|dev| dev.id.clone())
+                .collect()
+        };
+        if targets != self.keepalive_targets {
+            self.keepalive_targets = targets.clone();
+            self.keepalive.set_devices(targets);
+        }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -636,6 +658,7 @@ impl AudioWorker {
     }
 
     fn initialize(&mut self) {
+        self.sync_keepalive();
         let client: IMMNotificationClient = DeviceNotificationClient {
             tx: self.tx.clone(),
         }
@@ -682,6 +705,7 @@ impl AudioWorker {
             }
             self.enforce_locked_roles(&snapshot);
         }
+        self.sync_keepalive();
         win32::trim_working_set();
     }
 
@@ -970,6 +994,7 @@ impl AudioWorker {
             muted,
             pinned: false,
             disabled,
+            keep_alive: false,
             enhancements,
             previous_enhancements: None,
             listen,
@@ -1130,6 +1155,7 @@ impl AudioWorker {
         }
         self.resync_comms_listen_targets(&snapshot);
 
+        self.sync_keepalive();
         self.wake.post(WM_APP_REFRESH_TRAY);
         self.schedule_trim();
     }
@@ -1169,16 +1195,20 @@ impl AudioWorker {
                     }
                 }
             }
+            self.sync_keepalive();
             return;
         }
 
         if device_id.is_empty() {
+            self.sync_keepalive();
             return;
         }
 
         let (changed, comms_output_changed, auto_disable_unused, resync_snapshot) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if !guard.has_device_with_flow(flow, &device_id) {
+                drop(guard);
+                self.sync_keepalive();
                 return;
             }
             let old_roles = guard.roles.clone();
@@ -1235,6 +1265,7 @@ impl AudioWorker {
             self.wake.post(WM_APP_REFRESH_TRAY);
             self.schedule_trim();
         }
+        self.sync_keepalive();
     }
 
     fn handle_volume_changed(&mut self, device_id: String, volume: u8, muted: bool) {
@@ -1669,6 +1700,7 @@ impl AudioWorker {
             _ => {}
         }
 
+        self.sync_keepalive();
         self.wake.post(WM_APP_REFRESH_TRAY);
         self.schedule_trim();
         snapshot
